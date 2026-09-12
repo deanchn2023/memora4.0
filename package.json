@@ -3,6 +3,9 @@
   "version": "3.2.0",
   "description": "忆境 Memora - AI驱动的个人记忆与事项管理助手",
   "main": "main.js",
+  "bin": {
+    "memora": "bin/memora.js"
+  },
   "author": "Dean Zhu",
   "license": "MIT",
   "scripts": {

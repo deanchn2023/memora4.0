@@ -5207,34 +5207,17 @@ ipcMain.handle('cc:invoke', async (event, { message, attachments, sessionId, sys
     console.log(`[CC] MCP servers: ${selectedConnectors.map(c => c.name).join(', ')}`);
   }
 
-  // v3.2: 内置 MCP Server 自动注入（待办任务、记事本、设置）
+  // v4.0: 内置统一 MCP Server（网关代理模式）
+  // 说明：原 task/notebook/settings 三个直读写 JSON 文件的 MCP server 与主进程
+  // 存在并发覆盖丢数据 + notebook 路径分裂问题，统一替换为网关代理版 memora server
   const userDataPath = app.getPath('userData');
   const builtinMcpServers = [
     {
-      'memora-tasks': {
+      'memora': {
         type: 'stdio',
         command: 'node',
-        args: [path.join(__dirname, 'src', 'mcp', 'start-task-server.js')],
-        env: { DB_PATH: path.join(userDataPath, 'memora-data.json') }
-      }
-    },
-    {
-      'memora-notebook': {
-        type: 'stdio',
-        command: 'node',
-        args: [path.join(__dirname, 'src', 'mcp', 'start-notebook-server.js')],
-        env: { 
-          NOTES_PATH: path.join(userDataPath, 'notebook-data.json'),
-          CATEGORIES_PATH: path.join(userDataPath, 'notebook-categories.json')
-        }
-      }
-    },
-    {
-      'memora-settings': {
-        type: 'stdio',
-        command: 'node',
-        args: [path.join(__dirname, 'src', 'mcp', 'start-settings-server.js')],
-        env: { SETTINGS_PATH: path.join(userDataPath, 'memora-data.json') }
+        args: [path.join(__dirname, 'src', 'mcp', 'memora-server.js')],
+        env: { MEMORA_USER_DATA: userDataPath }
       }
     }
   ];
@@ -13773,6 +13756,14 @@ app.whenReady().then(() => {
   knowledgeStore = new KnowledgeStore();
   console.log('[KnowledgeStore] Knowledge distillation store initialized');
 
+  // v4.0: 启动本地业务网关（CLI / MCP / 豆包等外部接入的唯一数据通道）
+  const { startGateway } = require('./src/gateway/server');
+  startGateway({
+    db, notebook, memoryStore, knowledgeStore,
+    userDataPath: app.getPath('userData'),
+    getMainWindow: () => mainWindow
+  });
+
   // 初始化知识图谱数据库
   const { GraphDB } = require('./src/scripts/graph/graphDb');
   graphDb = new GraphDB(app.getPath('userData'));
@@ -13866,6 +13857,11 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  // v4.0: 停止本地业务网关
+  try {
+    const { stopGateway } = require('./src/gateway/server');
+    stopGateway();
+  } catch (_) {}
   // 使用新的剪贴板调度器停止方法
   stopClipboardWatcher();
   // 清理 CC 子进程（避免僵尸进程）
