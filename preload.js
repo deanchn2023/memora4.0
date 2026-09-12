@@ -41,6 +41,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ccPickDirectory: () => ipcRenderer.invoke('cc:pick-directory'),
   ccCheckEnv: (workdir) => ipcRenderer.invoke('cc:check-env', workdir),
   ccInstallTool: (params) => ipcRenderer.invoke('cc:install-tool', params),
+  // DSH 模式（DeepSeek Harness，v4.0）
+  dshInvoke: (data) => ipcRenderer.invoke('dsh:invoke', data),
+  dshStop: () => ipcRenderer.invoke('dsh:stop'),
+  dshNewSession: () => ipcRenderer.invoke('dsh:new-session'),
+  dshTestConnection: () => ipcRenderer.invoke('dsh:test-connection'),
+  dshGetConfig: () => ipcRenderer.invoke('dsh:get-config'),
+  dshSetConfig: (config) => ipcRenderer.invoke('dsh:set-config', config),
+  dshPickDirectory: () => ipcRenderer.invoke('dsh:pick-directory'),
+  onDSHStream: (callback) => {
+    ipcRenderer.on('dsh:stream', (event, data) => callback(data));
+  },
+  removeDSHListeners: () => {
+    ipcRenderer.removeAllListeners('dsh:stream');
+  },
   // 供应商管理（v3.0 多供应商）
   ccGetProviders: () => ipcRenderer.invoke('cc:get-providers'),
   ccTestProvider: (params) => ipcRenderer.invoke('cc:test-provider', params),

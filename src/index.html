@@ -74,6 +74,7 @@
             <button class="ai-mode-btn" data-mode="agent" id="aiModeAgent">🤖 Agent</button>
             <button class="ai-mode-btn" data-mode="llm" id="aiModeLLM">💬 LLM</button>
             <button class="ai-mode-btn active" data-mode="cc" id="aiModeCC">🧠 M-Agent</button>
+            <button class="ai-mode-btn" data-mode="dsh" id="aiModeDSH">🐋 DSH</button>
           </div>
           <button class="ai-assistant-btn" id="openAIAssistantBtn" data-tooltip="AI助手"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><path d="M9.5 15.5c1 .6 4 .6 5 0"/><path d="M2 12v3"/><path d="M22 12v3"/></svg></button>
           <button class="audit-btn" id="openAuditBtn" data-tooltip="审计日志"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></button>
@@ -1529,6 +1530,7 @@
           <button class="settings-tab active" data-tab="llm" data-i18n="settings.tab.llm">LLM</button>
           <button class="settings-tab" data-tab="agent" data-i18n="settings.tab.agent">Agent</button>
           <button class="settings-tab" data-tab="cc">M-Agent</button>
+          <button class="settings-tab" data-tab="dsh">DSH</button>
           <button class="settings-tab" data-tab="expert" data-i18n="settings.tab.expert">专家</button>
           <button class="settings-tab" data-tab="prompt" data-i18n="settings.tab.prompts">Prompt</button>
           <button class="settings-tab" data-tab="profile" data-i18n="settings.tab.profile">画像</button>
@@ -2121,6 +2123,54 @@
           </div>
         </div>
 
+        <!-- DSH 配置（DeepSeek Harness） -->
+        <div class="settings-panel hidden" id="dshPanel">
+          <h4 class="settings-section-title">🐋 DSH（DeepSeek Harness）</h4>
+          <small style="color: var(--text-secondary); display: block; margin-bottom: 8px;">
+            DeepSeek 开源智能体框架（deepseek-harness），以 stdio JSON-RPC 子进程运行，支持内置工具与流式输出。
+            需要系统 Node ≥ 22（自动探测，Electron 内置 Node 版本过低时使用系统 Node 启动）。
+          </small>
+
+          <div class="form-group">
+            <label for="dshApiKey">DeepSeek API Key</label>
+            <input type="password" id="dshApiKey" placeholder="sk-xxxxxxxx">
+            <small style="color: var(--text-secondary); margin-top: 4px; display: block;">
+              从 <a href="https://platform.deepseek.com/api_keys" target="_blank" style="color: var(--primary-color);">platform.deepseek.com</a> 获取。保存后不回显。
+            </small>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="dshModel">模型名称</label>
+              <input type="text" id="dshModel" placeholder="deepseek-v4-flash">
+            </div>
+            <div class="form-group">
+              <label for="dshProvider">Provider</label>
+              <select id="dshProvider">
+                <option value="deepseek-official">deepseek-official（官方 API）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top: 16px;">
+            <label for="dshDefaultWorkdir">默认工作目录</label>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <input type="text" id="dshDefaultWorkdir" placeholder="选择默认工作目录" style="flex: 1;">
+              <button class="btn secondary" id="dshPickWorkdirBtn" style="white-space: nowrap;">📁 选择</button>
+            </div>
+            <small style="color: var(--text-secondary); margin-top: 4px; display: block;">
+              DSH 智能体执行工具（读写文件、执行命令等）的工作目录。
+            </small>
+          </div>
+
+          <button class="btn secondary" id="testDSHBtn" style="margin-bottom: 12px;">🔗 测试连接</button>
+          <span id="testDSHResult" style="margin-left: 8px; font-size: 13px;"></span>
+
+          <div class="config-status" id="dshStatus">
+            <span id="dshConfigStatus">配置状态: 未检测</span>
+          </div>
+        </div>
+
         <!-- 专家配置 -->
         <div class="settings-panel hidden" id="expertPanel">
           <div class="expert-section">
@@ -2409,6 +2459,7 @@
                   <button class="ai-mode-btn-mini active" data-mode="cc">M-Agent</button>
                   <button class="ai-mode-btn-mini" data-mode="agent">Agent</button>
                   <button class="ai-mode-btn-mini" data-mode="llm">LLM</button>
+                  <button class="ai-mode-btn-mini" data-mode="dsh">DSH</button>
                 </div>
               </div>
             </div>

@@ -37,6 +37,9 @@ let anthropicProxyPort = null;
 // SubTask Poller（异步子任务轮询）
 const { subTaskPoller, extractTaskIds } = require('./src/proxy/subtask-poller');
 
+// DeepSeek Harness (dsh) 运行时客户端（v4.0 DSH 模式）
+const { DshRuntime, resolveNodeCommand } = require('./dsh/dshClient');
+
 // ─── Provider Registry（供应商注册表）───
 const PROVIDER_REGISTRY = {
   volcano: {
@@ -428,6 +431,7 @@ const DEFAULT_DAILY_LIMIT_FOR_BUILTIN_KEY = 10;
 // ===== 全局 AI 模式控制 =====
 // 'agent' = 所有 AI 调用走 ADP 智能体（已有 ADP 用原逻辑，原 LLM 调用改走通用 ADP AppKey）
 // 'llm'   = 所有 AI 调用走本地 LLM（已有 LLM 用原逻辑，原 ADP 调用改走大用量/小用量 LLM）
+// 'dsh'   = 所有对话走 DeepSeek Harness 智能体（dsh --profile sdk 子进程）
 function getGlobalAIMode() {
   const stored = getSetting('global_ai_mode');
   if (!stored) return 'cc'; // 默认 CC 模式
@@ -440,7 +444,7 @@ function getGlobalAIMode() {
 }
 
 function setGlobalAIMode(mode) {
-  if (mode === 'agent' || mode === 'llm' || mode === 'cc') {
+  if (mode === 'agent' || mode === 'llm' || mode === 'cc' || mode === 'dsh') {
     setSetting('global_ai_mode', mode);
     return true;
   }
@@ -5802,6 +5806,284 @@ ipcMain.handle('cc:execute-command', async (event, { command, workdir }) => {
     return { success: false, error: err.message, exitCode: -1, stdout: '', stderr: '' };
   }
 });
+
+// ============ DSH 模式（DeepSeek Harness，v4.0）============
+
+// DSH 默认配置
+const DEFAULT_DSH_CONFIG = {
+  apiKey: process.env.DEEPSEEK_API_KEY || '',
+  provider: 'deepseek-official',
+  model: 'deepseek-v4-flash',
+};
+
+// DSH 运行时单例（进程生命周期内复用；配置变更时在 invoke 内检测并重启）
+let dshRuntime = null;
+
+// DSH 流式调用状态
+let dshCurrentSessionId = null;
+let dshStopRequested = false;
+
+// 获取 DSH 配置（合并默认值与用户设置）
+function getDSHConfig() {
+  const userDataPath = app.getPath('userData');
+  return {
+    apiKey: getSetting('dsh_api_key') || DEFAULT_DSH_CONFIG.apiKey,
+    provider: getSetting('dsh_provider') || DEFAULT_DSH_CONFIG.provider,
+    model: getSetting('dsh_model') || DEFAULT_DSH_CONFIG.model,
+    defaultWorkdir: getSetting('dsh_default_workdir') || path.join(userDataPath, 'dsh-workspace'),
+    // 运行环境信息（供 UI 提示）
+    nodeInfo: (() => {
+      const { command, warning } = resolveNodeCommand();
+      return { command, warning };
+    })(),
+  };
+}
+
+ipcMain.handle('dsh:get-config', async () => getDSHConfig());
+
+ipcMain.handle('dsh:set-config', async (event, config) => {
+  if (!config) return { success: false, error: '参数错误' };
+  if (config.apiKey !== undefined) setSetting('dsh_api_key', config.apiKey);
+  if (config.provider !== undefined) setSetting('dsh_provider', config.provider);
+  if (config.model !== undefined) setSetting('dsh_model', config.model);
+  if (config.defaultWorkdir !== undefined) setSetting('dsh_default_workdir', config.defaultWorkdir);
+  // 配置变更后重启运行时（下次 invoke 时懒启动）
+  if (dshRuntime) {
+    try { await dshRuntime.shutdown(); } catch (_) {}
+    dshRuntime = null;
+  }
+  return { success: true };
+});
+
+ipcMain.handle('dsh:new-session', async () => {
+  dshCurrentSessionId = null;
+  return { success: true };
+});
+
+ipcMain.handle('dsh:pick-directory', async () => {
+  const { dialog } = require('electron');
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory', 'createDirectory'],
+    message: '选择 DSH 工作目录',
+  });
+  if (result.canceled || result.filePaths.length === 0) return { success: false };
+  return { success: true, path: result.filePaths[0] };
+});
+
+// 测试 DSH 连接（验证 Node 环境 + API Key 余额）
+ipcMain.handle('dsh:test-connection', async () => {
+  const config = getDSHConfig();
+  if (!config.apiKey) {
+    return { ok: false, error: 'DeepSeek API Key 未配置，请先在 DSH 设置中填写' };
+  }
+  if (config.nodeInfo.warning) {
+    return { ok: false, error: config.nodeInfo.warning };
+  }
+  const startTime = Date.now();
+  try {
+    // 直接调用 DeepSeek API 验证 key 有效性
+    const response = await fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        max_tokens: 5,
+        messages: [{ role: 'user', content: 'Hi' }],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const latency = Date.now() - startTime;
+    if (response.ok) {
+      return { ok: true, latency, model: config.model };
+    }
+    const errText = await response.text().catch(() => '');
+    let errorMsg = `HTTP ${response.status}`;
+    try {
+      const errJson = JSON.parse(errText);
+      errorMsg = errJson.error?.message || errJson.message || errorMsg;
+    } catch (_) {
+      errorMsg += `: ${errText.substring(0, 200)}`;
+    }
+    return { ok: false, error: errorMsg, latency, httpStatus: response.status };
+  } catch (err) {
+    return { ok: false, error: err.message, latency: Date.now() - startTime };
+  }
+});
+
+ipcMain.handle('dsh:stop', async () => {
+  dshStopRequested = true;
+  // dsh 协议无 mid-turn cancel：停掉整个运行时（下次 invoke 会重新拉起）
+  if (dshRuntime) {
+    try { await dshRuntime.shutdown(); } catch (_) {}
+    dshRuntime = null;
+  }
+  if (mainWindow) {
+    mainWindow.webContents.send('dsh:stream', { event: 'done', aborted: true, result: '' });
+  }
+  return { success: true };
+});
+
+// DSH 流式调用（核心）
+ipcMain.handle('dsh:invoke', async (event, { message, attachments, sessionId, systemRole, workdir }) => {
+  const config = getDSHConfig();
+  if (!message || !message.trim()) {
+    return { success: false, error: '消息不能为空' };
+  }
+  if (!config.apiKey) {
+    return { success: false, error: 'DeepSeek API Key 未配置，请先在 DSH 设置中填写' };
+  }
+  if (config.nodeInfo.warning) {
+    return { success: false, error: config.nodeInfo.warning };
+  }
+
+  const dshWorkdir = workdir || config.defaultWorkdir;
+  try { fs.mkdirSync(dshWorkdir, { recursive: true }); } catch (_) {}
+  const userDataPath = app.getPath('userData');
+  const dshHome = path.join(userDataPath, 'dsh-home');
+
+  // 附件：文本类拼入 prompt
+  let prompt = message;
+  if (attachments && attachments.length > 0) {
+    const fileTextParts = attachments
+      .filter(a => a.textContent)
+      .map(a => `[文件: ${a.name}]\n${a.textContent}`);
+    if (fileTextParts.length > 0) {
+      prompt = fileTextParts.join('\n\n') + '\n\n' + prompt;
+    }
+  }
+  // systemRole：dsh SDK 协议不支持独立 system prompt，拼入消息前部
+  if (systemRole) {
+    prompt = `${systemRole}\n\n---\n\n${prompt}`;
+  }
+
+  // 懒启动 / 配置变更重启运行时
+  if (!dshRuntime) dshRuntime = new DshRuntime();
+  try {
+    await dshRuntime.start({
+      nodeEnv: { DEEPSEEK_API_KEY: config.apiKey },
+      dshHome,
+      cwd: dshWorkdir,
+      provider: config.provider,
+      model: config.model,
+    });
+  } catch (e) {
+    return { success: false, error: `DSH 运行时启动失败: ${e.message}` };
+  }
+
+  const runtime = dshRuntime;
+  dshStopRequested = false;
+  const sid = sessionId || runtime.newSessionId();
+  dshCurrentSessionId = sid;
+
+  const send = (data) => {
+    if (!mainWindow) return;
+    mainWindow.webContents.send('dsh:stream', data);
+  };
+
+  console.log(`[DSH] Invoke | prompt: "${prompt.substring(0, 50)}..." | session: ${sid} | workdir: ${dshWorkdir} | model: ${config.model}`);
+  send({ event: 'session', sessionId: sid });
+
+  return new Promise((resolve) => {
+    let finalText = '';
+    let currentText = '';
+    let settled = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+      offNotification();
+      resolve(result);
+    };
+
+    // 超时（20 分钟，复杂 agent 任务可能较长）
+    const DSH_TIMEOUT_MS = 20 * 60 * 1000;
+    const timeoutHandle = setTimeout(() => {
+      console.warn('[DSH] Query timeout, shutting down runtime...');
+      send({ event: 'error', error: 'DSH 查询超时（20 分钟），运行时已重启' });
+      finish({ success: true, streaming: true });
+      runtime.shutdown().catch(() => {});
+      if (dshRuntime === runtime) dshRuntime = null;
+    }, DSH_TIMEOUT_MS);
+
+    const offNotification = runtime.onNotification((n) => {
+      if (dshStopRequested) return;
+
+      if (n.method === 'session.event' && n.params.sessionId === sid) {
+        const ev = n.params.event;
+        const type = ev.type;
+
+        if (type === 'assistant/live-chunk') {
+          const chunk = ev.data?.chunk;
+          if (chunk?.type === 'text-delta' && chunk.text) {
+            currentText += chunk.text;
+            send({ event: 'delta', content: chunk.text });
+          } else if (chunk?.type === 'reasoning-delta' && chunk.text) {
+            send({ event: 'thinking', content: chunk.text });
+          }
+        } else if (type === 'assistant/message') {
+          // 完整 assistant 消息：记录为最终回复（取最后一条）
+          const content = ev.data?.message?.content || [];
+          finalText = content.filter(b => b.type === 'text').map(b => b.text).join('');
+        } else if (type === 'tool/call') {
+          const toolName = ev.data?.name || 'tool';
+          send({ event: 'tool_use', name: toolName, id: ev.data?.callId });
+        } else if (type === 'tool/result') {
+          // 工具结果摘要
+          const blocks = ev.data?.message?.content || [];
+          for (const block of blocks) {
+            if (block.type === 'tool-result') {
+              const rc = Array.isArray(block.content)
+                ? block.content.map(c => c.text || '').join('')
+                : (typeof block.content === 'string' ? block.content : '');
+              const summary = rc.length > 300 ? rc.substring(0, 300) + '...' : rc;
+              if (summary) {
+                send({ event: 'info', level: 'info', content: `📋 工具结果: ${summary}` });
+              }
+            }
+          }
+          send({ event: 'tool_result', name: '', content: '' });
+        } else if (type === 'turn/end') {
+          const reason = ev.data?.reason;
+          if (reason?.kind === 'error') {
+            const errMsg = reason.error?.message || 'DSH 执行出错';
+            console.error('[DSH] turn error:', errMsg);
+            send({ event: 'error', error: errMsg });
+            // error 后仍会收到 session.status idle，由那里 finish
+          } else if (reason?.kind === 'aborted') {
+            send({ event: 'done', sessionId: sid, result: finalText || currentText, aborted: true });
+            finish({ success: true, streaming: true });
+          }
+        } else if (type === 'session/title' && ev.data?.title) {
+          send({ event: 'info', level: 'info', content: `📝 会话标题: ${ev.data.title}` });
+        }
+      } else if (n.method === 'session.status' && n.params.sessionId === sid && n.params.status === 'idle') {
+        // run 语义结束：整轮完成
+        if (!settled) {
+          send({ event: 'done', sessionId: sid, result: finalText || currentText, usage: null });
+          finish({ success: true, streaming: true });
+        }
+      }
+    });
+
+    // 发送 prompt（失败直接返回错误）
+    runtime.prompt(sid, [{ type: 'text', text: prompt }]).catch((e) => {
+      send({ event: 'error', error: `DSH 消息发送失败: ${e.message}` });
+      finish({ success: true, streaming: true });
+    });
+  });
+});
+
+// 应用退出前清理 dsh 运行时
+app.on('before-quit', () => {
+  if (dshRuntime) {
+    dshRuntime.shutdown().catch(() => {});
+  }
+});
+
 
 ipcMain.handle('clear-api-key', async () => {
   setSetting('api_key', '');

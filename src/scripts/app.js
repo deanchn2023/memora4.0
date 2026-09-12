@@ -542,6 +542,14 @@ const App = {
     document.getElementById('testLLMBtn')?.addEventListener('click', () => this._testLLMConnection('lowvol'));
     document.getElementById('testHighvolLLMBtn')?.addEventListener('click', () => this._testLLMConnection('highvol'));
     document.getElementById('testCCBtn')?.addEventListener('click', () => this._testCCConnection());
+    // DSH 设置
+    document.getElementById('testDSHBtn')?.addEventListener('click', () => this._testDSHConnection());
+    document.getElementById('dshPickWorkdirBtn')?.addEventListener('click', async () => {
+      const result = await window.electronAPI?.dshPickDirectory?.();
+      if (result?.success) {
+        document.getElementById('dshDefaultWorkdir').value = result.path;
+      }
+    });
     // OpenRouter 测试连接
     document.getElementById('testOpenRouterBtn')?.addEventListener('click', () => this._testOpenRouterConnection());
     // OpenRouter 刷新模型列表
@@ -740,6 +748,9 @@ const App = {
     });
     document.getElementById('aiModeCC')?.addEventListener('click', () => {
       this._setGlobalAIMode('cc');
+    });
+    document.getElementById('aiModeDSH')?.addEventListener('click', () => {
+      this._setGlobalAIMode('dsh');
     });
 
     // 监听全局模式变更
@@ -1443,6 +1454,7 @@ const App = {
       if (tabName === 'llm') this._loadApiConfig();
       if (tabName === 'agent') this._loadAdpConfig();
       if (tabName === 'cc') this._loadCCConfig();
+      if (tabName === 'dsh') this._loadDSHConfig();
       if (tabName === 'expert') this._loadExpertSettings();
       if (tabName === 'memory') this.loadMemories();
       if (tabName === 'profile') this.loadProfileEditor();
@@ -1723,6 +1735,56 @@ const App = {
         activeProvider: config.activeProvider,
       });
     });
+  },
+
+  /** 加载 DSH 配置到设置面板 */
+  _loadDSHConfig() {
+    if (!window.electronAPI?.dshGetConfig) return;
+    window.electronAPI.dshGetConfig().then(config => {
+      document.getElementById('dshModel').value = config.model || '';
+      document.getElementById('dshProvider').value = config.provider || 'deepseek-official';
+      document.getElementById('dshDefaultWorkdir').value = config.defaultWorkdir || '';
+      document.getElementById('dshApiKey').value = ''; // 不回显 key
+
+      const statusEl = document.getElementById('dshConfigStatus');
+      if (statusEl) {
+        let status = config.apiKey ? '✅ API Key 已配置' : '⚠️ 未配置 API Key';
+        if (config.nodeInfo?.warning) status += ` · ⚠️ ${config.nodeInfo.warning}`;
+        else if (config.nodeInfo?.command) status += ` · Node: ${config.nodeInfo.command}`;
+        statusEl.textContent = `配置状态: ${status}`;
+      }
+    });
+  },
+
+  /** 测试 DSH 连接（先保存面板配置，主进程用已保存 key 实测） */
+  async _testDSHConnection() {
+    const resultEl = document.getElementById('testDSHResult');
+    const btnEl = document.getElementById('testDSHBtn');
+    if (!resultEl || !btnEl) return;
+
+    await window.electronAPI?.dshSetConfig?.({
+      apiKey: document.getElementById('dshApiKey')?.value.trim() || undefined,
+      provider: document.getElementById('dshProvider')?.value || undefined,
+      model: document.getElementById('dshModel')?.value.trim() || undefined,
+    });
+
+    btnEl.disabled = true;
+    btnEl.textContent = '⏳ 测试中...';
+    resultEl.innerHTML = '<span style="color: var(--text-secondary);">连接中...</span>';
+
+    try {
+      const result = await window.electronAPI.dshTestConnection();
+      if (result.ok) {
+        resultEl.innerHTML = `<span style="color: var(--success);">✅ 连接成功 (${result.latency}ms) · 模型: ${result.model}</span>`;
+      } else {
+        resultEl.innerHTML = `<span style="color: var(--danger);">❌ 连接失败: ${this.escapeHtml(result.error)}</span>`;
+      }
+    } catch (e) {
+      resultEl.innerHTML = `<span style="color: var(--danger);">❌ 测试异常: ${this.escapeHtml(e.message)}</span>`;
+    } finally {
+      btnEl.disabled = false;
+      btnEl.textContent = '🔗 测试连接';
+    }
   },
 
   /** 加载供应商配置到设置面板 */
@@ -4416,6 +4478,126 @@ const App = {
             throw new Error(`${result.error || '发送失败'}（${sourceLabel}）`);
           }
         }
+      } else if (this._aiAssistantMode === 'dsh' && window.electronAPI?.dshInvoke) {
+        // DSH 模式：DeepSeek Harness（stdio JSON-RPC 子进程，流式事件复用 CC 管线）
+        const messageContent = assistantMessage.querySelector('.message-content');
+
+        // 保存用户消息供 session 记忆使用
+        this._ccLastUserMessage = sendMessage;
+
+        // 构建 session 级对话历史上下文（与 CC 一致）
+        const activeSessionForCtx = this._activeSessionId
+          ? this._chatSessions.find(s => s.id === this._activeSessionId)
+          : null;
+        let sessionContext = '';
+        if (activeSessionForCtx?.conversationHistory?.length > 0) {
+          const history = activeSessionForCtx.conversationHistory;
+          const historyText = history.map((turn, i) =>
+            `【第${i + 1}轮】\n用户: ${turn.user}\n助手: ${turn.assistant.substring(0, 400)}...`
+          ).join('\n\n');
+          sessionContext = `\n\n[对话历史摘要]\n以下是本对话窗口中之前的对话内容摘要，请在回答时参考这些上下文：\n${historyText}\n\n[当前问题]\n`;
+        }
+        messageContent.innerHTML = `
+          <div class="adp-progress cc-streaming-progress" id="adpProgress">
+            <div class="adp-progress-header" id="ccProgressHeader">
+              <div class="adp-progress-spinner"></div>
+              <span class="adp-progress-title" id="ccProgressTitle">DSH 处理中</span>
+              <span class="adp-progress-status" id="ccProgressStatus"></span>
+              <span class="adp-progress-timer" id="adpProgressTimer">0s</span>
+            </div>
+            <div class="adp-progress-steps cc-progress-steps" id="adpProgressSteps"></div>
+          </div>`;
+
+        // 获取当前会话的 dshSessionId（用于 resume）
+        const activeSession = this._activeSessionId
+          ? this._chatSessions.find(s => s.id === this._activeSessionId)
+          : null;
+        const dshSessionId = activeSession?.dshSessionId || null;
+        console.log('[DSH] sendAIMessage | activeSessionId:', this._activeSessionId, '| dshSessionId:', dshSessionId);
+
+        // 复用 CC 流式管线状态；标题前缀按模式区分
+        this._ccTitleLabel = 'DSH';
+
+        this._ccTimerStart = Date.now();
+        this._ccLastEventTime = Date.now();
+        this._ccTimerInterval = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - this._ccTimerStart) / 1000);
+          let el = this._ccTimerEl;
+          if (!el) {
+            el = messageContent.querySelector('#adpProgressTimer') || document.getElementById('adpProgressTimer');
+            this._ccTimerEl = el;
+          }
+          if (el) el.textContent = elapsed + 's';
+          // 心跳检测：超过 4 秒无事件，显示"思考中"状态
+          const idleSecs = Math.floor((Date.now() - this._ccLastEventTime) / 1000);
+          const statusEl = messageContent.querySelector('#ccProgressStatus');
+          if (idleSecs >= 4 && statusEl && this._ccStreaming) {
+            const stepsEl = messageContent.querySelector('#adpProgressSteps');
+            const totalSteps = stepsEl ? stepsEl.querySelectorAll('.adp-progress-step').length : 0;
+            const doneSteps = stepsEl ? stepsEl.querySelectorAll('.adp-progress-step.done').length : 0;
+            const dots = '.'.repeat((idleSecs % 3) + 1);
+            statusEl.textContent = `${doneSteps}/${totalSteps} 步骤 · 思考中${dots} (${elapsed}s)`;
+          }
+        }, 1000);
+
+        // 在 dshInvoke 之前注册流式监听器并缓冲事件（主进程在返回 result 前已开始推送）
+        this._ccStreamBuffer = [];
+        this._ccStreamListening = true;
+        document.body.classList.add('streaming-active');
+        this._ccCurrentText = '';
+        this._ccThinkingText = '';
+        this._ccRenderPending = false;
+        window.electronAPI?.removeDSHListeners?.();
+        window.electronAPI.onDSHStream((evt) => {
+          this._ccLastEventTime = Date.now();
+          if (this._ccStreamListening) {
+            this._ccStreamBuffer.push(evt);
+            console.log('[DSH] Buffered event:', evt.event);
+          }
+        });
+
+        const dshResult = await window.electronAPI.dshInvoke({
+          message: sessionContext ? sessionContext + sendMessage : sendMessage,
+          attachments: attachmentData,
+          sessionId: dshSessionId,
+          systemRole: localContextSystemRole || options.systemRole || '',
+        });
+
+        if (dshResult.success && dshResult.streaming) {
+          this._ccStreaming = true;
+          this._updateStreamingUI(true);
+
+          // 处理缓冲的事件（sessionKey 独立存储，不与 CC 会话串扰）
+          this._ccStreamListening = false;
+          document.body.classList.remove('streaming-active');
+          const bufferedEvents = this._ccStreamBuffer || [];
+          this._ccStreamBuffer = [];
+          console.log('[DSH] Processing buffered events:', bufferedEvents.length);
+
+          const dshOpts = { sessionKey: 'dshSessionId', launchLabel: 'DSH 已启动' };
+          for (const evt of bufferedEvents) {
+            this._handleCCStreamEvent(evt, assistantMessage, dshOpts);
+            if (evt.event === 'done' || evt.event === 'error') break;
+          }
+
+          // 如果还没完成，继续等待后续流式事件
+          if (!bufferedEvents.some(e => e.event === 'done' || e.event === 'error')) {
+            await new Promise((resolve) => {
+              this._ccStreamResolve = resolve;
+              window.electronAPI.removeDSHListeners();
+              window.electronAPI.onDSHStream((evt) => {
+                this._ccLastEventTime = Date.now();
+                this._handleCCStreamEvent(evt, assistantMessage, dshOpts);
+              });
+            });
+          }
+        } else {
+          // 清理监听器
+          this._ccStreamListening = false;
+          this._ccStreamBuffer = [];
+          window.electronAPI?.removeDSHListeners?.();
+          throw new Error(dshResult.error || 'DSH 调用失败');
+        }
       } else if (this._aiAssistantMode === 'cc' && window.electronAPI?.ccInvoke) {
         // M-Agent 模式：使用 Claude Code Agent SDK（Coding Plan）
         const messageContent = assistantMessage.querySelector('.message-content');
@@ -4453,6 +4635,7 @@ const App = {
         const ccSessionId = activeSession?.ccSessionId || null;
         console.log('[CC] sendAIMessage | activeSessionId:', this._activeSessionId, '| ccSessionId:', ccSessionId, '| sessionFound:', !!activeSession);
 
+        this._ccTitleLabel = 'M-Agent';
         this._ccTimerStart = Date.now();
         this._ccLastEventTime = Date.now();
         this._ccTimerInterval = setInterval(() => {
@@ -5171,24 +5354,27 @@ const App = {
 
   // ===== M-Agent 流式渲染 =====
 
-  _handleCCStreamEvent(evt, assistantMessage) {
+  _handleCCStreamEvent(evt, assistantMessage, opts) {
     const messageContent = assistantMessage.querySelector('.message-content');
     if (!messageContent) return;
 
     this._ccLastEventTime = Date.now();
     const { event, content, sessionId, usage, result, name, error, aborted, level } = evt;
+    // opts 供 DSH 模式复用：sessionKey 指定会话 ID 存储字段，launchLabel 启动提示文案
+    const sessionKey = opts?.sessionKey || 'ccSessionId';
+    const launchLabel = opts?.launchLabel || 'M-Agent 已启动';
 
     // 会话 ID（用于 resume）
     if (event === 'session' && sessionId) {
       if (this._activeSessionId) {
         const session = this._chatSessions.find(s => s.id === this._activeSessionId);
-        if (session && session.ccSessionId !== sessionId) {
-          session.ccSessionId = sessionId;
+        if (session && session[sessionKey] !== sessionId) {
+          session[sessionKey] = sessionId;
           this._saveChatSessions();
-          console.log('[CC] Saved ccSessionId for session', this._activeSessionId, ':', sessionId);
+          console.log(`[CC] Saved ${sessionKey} for session`, this._activeSessionId, ':', sessionId);
         }
       }
-      this._addCCProgressStep(messageContent, '🧠', 'M-Agent 已启动', 'done');
+      this._addCCProgressStep(messageContent, '🧠', launchLabel, 'done');
       return;
     }
 
@@ -5349,8 +5535,9 @@ const App = {
       statusEl.textContent = `${doneSteps}/${totalSteps} 步骤${activeSteps > 0 ? ' · 执行中' : ''}`;
     }
     if (titleEl) {
-      // 有活跃步骤时显示标题为"正在执行..."
-      titleEl.textContent = activeSteps > 0 ? 'M-Agent 正在执行' : (totalSteps > 0 ? 'M-Agent 处理完成' : 'M-Agent 处理中');
+      // 有活跃步骤时显示标题为"正在执行..."（DSH 模式复用管线，前缀按模式区分）
+      const label = this._ccTitleLabel || 'M-Agent';
+      titleEl.textContent = activeSteps > 0 ? `${label} 正在执行` : (totalSteps > 0 ? `${label} 处理完成` : `${label} 处理中`);
     }
   },
 
@@ -6281,6 +6468,7 @@ const App = {
       this._ccTimerEl = null;
     }
     window.electronAPI?.removeCCListeners?.();
+    window.electronAPI?.removeDSHListeners?.();
     if (this._ccStreamResolve) {
       this._ccStreamResolve();
       this._ccStreamResolve = null;
@@ -6319,7 +6507,7 @@ const App = {
     const toolSteps = progressSteps ? progressSteps.querySelectorAll('.adp-progress-step[data-type="tool_call"]').length : 0;
     const totalTime = this._ccTimerStart ? Math.floor((Date.now() - this._ccTimerStart) / 1000) : 0;
 
-    let html = '<div class="agent-badge agent-badge-cc">🧠 M-Agent</div>';
+    let html = `<div class="agent-badge agent-badge-cc">${this._ccTitleLabel === 'DSH' ? '🐋' : '🧠'} ${this._ccTitleLabel || 'M-Agent'}</div>`;
 
     // 执行过程（可折叠）— 只在有步骤时显示
     if (stepsHtml) {
@@ -11451,14 +11639,19 @@ const App = {
       return;
     }
 
-    // CC 模式停止
+    // CC / DSH 模式停止（DSH 复用 CC 流式管线状态）
     if (this._ccStreaming) {
       this._ccStreaming = false;
       document.body.classList.remove('streaming-active');
       if (this._ccTimerInterval) { clearInterval(this._ccTimerInterval); this._ccTimerInterval = null; }
       this._ccTimerEl = null;
-      window.electronAPI?.ccStop?.();
-      window.electronAPI?.removeCCListeners?.();
+      if (this._aiAssistantMode === 'dsh') {
+        window.electronAPI?.dshStop?.();
+        window.electronAPI?.removeDSHListeners?.();
+      } else {
+        window.electronAPI?.ccStop?.();
+        window.electronAPI?.removeCCListeners?.();
+      }
       if (this._ccStreamResolve) { this._ccStreamResolve(); this._ccStreamResolve = null; }
       this._updateStreamingUI(false);
       document.getElementById('aiChatInput')?.focus();
@@ -12018,6 +12211,7 @@ const App = {
     // 添加 Agent 结果卡片到 HTML
     const modeLabels = {
       cc: 'M-Agent',
+      dsh: 'DSH',
       adp: 'Agent',
       agent: 'Agent',
       llm: 'LLM',
@@ -12204,6 +12398,9 @@ const App = {
     if (this._aiAssistantMode === 'cc' && window.electronAPI?.ccInvoke) {
       modes.push('cc');
       modes.push('adp'); // CC 模式下并行调用 ADP
+    } else if (this._aiAssistantMode === 'dsh') {
+      // DSH 模式：并行任务暂走 LLM 通道（DSH 流式管线面向单会话交互）
+      modes.push('llm');
     } else if (this._aiAssistantMode === 'agent') {
       modes.push('adp');
     } else if (this._aiAssistantMode === 'llm') {
@@ -12283,6 +12480,7 @@ const App = {
   _createTaskCard(mode, taskId, container) {
     const modeLabels = {
       cc: 'M-Agent',
+      dsh: 'DSH',
       adp: 'Agent',
       agent: 'Agent',
       llm: 'LLM',
@@ -12518,6 +12716,16 @@ ${JSON.stringify(reportData, null, 2)}`;
         });
         // 保存供应商配置
         await this._saveProviderConfigs();
+      }
+
+      // 保存 DSH 配置（DeepSeek Harness）
+      if (window.electronAPI?.dshSetConfig) {
+        await window.electronAPI.dshSetConfig({
+          apiKey: document.getElementById('dshApiKey')?.value.trim() || undefined,
+          provider: document.getElementById('dshProvider')?.value || undefined,
+          model: document.getElementById('dshModel')?.value.trim() || undefined,
+          defaultWorkdir: document.getElementById('dshDefaultWorkdir')?.value.trim() || undefined,
+        });
       }
 
       // 更新缓存的默认工作目录
