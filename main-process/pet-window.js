@@ -114,6 +114,12 @@ class PetManager {
     else this.show();
   }
 
+  /** 桌宠团开关（实现由装配层注入，避免宠物窗口反向依赖专家团） */
+  toggleTeam() {
+    if (typeof this._d.toggleTeam === 'function') return this._d.toggleTeam();
+    return null;
+  }
+
   /**
    * 设置开关专用：持久化启用态并立即显隐。
    * 开：pet.enabled=true 并显示；关：pet.enabled=false 并隐藏（下次启动不自启）

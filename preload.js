@@ -112,6 +112,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   petPowerStatus: () => ipcRenderer.invoke('pet:power-status'),
   petPowerSleep: (minutes) => ipcRenderer.invoke('pet:power-sleep', minutes),
   petPowerCancel: () => ipcRenderer.invoke('pet:power-cancel'),
+  // 桌宠团（3.8）：每日 8 位技能豆姐 + 点名呼唤
+  expertTeamGetState: () => ipcRenderer.invoke('expert-team:get-state'),
+  expertTeamRefreshPlan: () => ipcRenderer.invoke('expert-team:refresh-plan'),
+  expertTeamSetMode: (mode) => ipcRenderer.invoke('expert-team:set-mode', { mode }),
+  expertTeamSummon: (text) => ipcRenderer.invoke('expert-team:summon', { text }),
+  expertTeamOnStateChanged: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('expert-team:state-changed', handler);
+    return () => ipcRenderer.removeListener('expert-team:state-changed', handler);
+  },
   // 桌面宠物：番茄钟运行态上报（渲染层 localStorage 是唯一真实来源，事件驱动）
   petPomodoroState: (state) => ipcRenderer.send('pet:pomodoro-state', state),
   // 桌面宠物：待办新增/完成即时事件（{type:'add'|'done', title?, bubble?}）

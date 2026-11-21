@@ -188,6 +188,7 @@ function buildMenuTemplate(ctx) {
 
   return [
     { label: visible ? `隐藏${name}` : `显示${name}`, click: () => manager.toggle() },
+    { label: '展开 / 收起桌宠团', click: () => manager.toggleTeam() },
     { label: '窗口置顶', type: 'checkbox', checked: cfg.alwaysOnTop !== false,
       click: (item) => manager.updateSetting('pet.alwaysOnTop', item.checked) },
     { label: '大小', submenu: sizeSubmenu },

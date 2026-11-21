@@ -1,6 +1,6 @@
 {
   "name": "memora",
-  "version": "3.7.4",
+  "version": "3.8.0",
   "description": "Memora Vault - AI驱动的个人记忆与事项管理助手",
   "main": "main.js",
   "bin": {
@@ -148,6 +148,7 @@
       "main-process/**",
       "pet/**",
       "pet-panel/**",
+      "expert-team/**",
       "src/**",
       "scripts/**",
       "prompts/**",

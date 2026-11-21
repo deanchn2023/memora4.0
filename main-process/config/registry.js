@@ -143,6 +143,7 @@ add({ key: 'pet.enabled', domain: 'pet', menuGroup: 'appearance', label: '桌面
 add({ key: 'pet.avatar', domain: 'pet', menuGroup: 'appearance', label: '桌宠形象', description: 'doujie（豆姐）/ xiaoyi（小忆）', storageKey: 'pet.avatar', type: 'enum', enumValues: ['doujie', 'xiaoyi'], default: 'doujie', adapter: 'pet', examples: ['把桌宠形象换成小忆', '把桌宠形象换回豆姐'] });
 add({ key: 'pet.name', domain: 'pet', menuGroup: 'appearance', label: '桌宠名称', storageKey: 'pet.name', default: '豆姐', maxLength: 12, adapter: 'pet', examples: ['把桌宠名字改成小墨'] });
 add({ key: 'pet.scale', domain: 'pet', menuGroup: 'appearance', label: '桌宠大小', description: '0.6 ~ 1.6 倍', storageKey: 'pet.scale', type: 'number', default: 1, min: 0.6, max: 1.6, adapter: 'pet', examples: ['把桌宠调到 120%'] });
+add({ key: 'pet.mode', domain: 'pet', menuGroup: 'appearance', label: '桌宠模式', description: 'pet（单宠）/ team（桌宠团）', storageKey: 'pet.mode', type: 'enum', enumValues: ['pet', 'team'], default: 'pet', adapter: 'pet', examples: ['打开桌宠团', '切回单宠模式'] });
 
 // 剪贴板（走 clipboard 域，保存后 scheduler 实时生效）
 add({ key: 'clipboard.freqEnabled', domain: 'clipboard', menuGroup: 'appearance', label: '动态频率检测', storageKey: 'clipboard_freq_enabled', type: 'boolean', default: true, adapter: 'clipboard' });

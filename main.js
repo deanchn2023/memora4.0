@@ -137,9 +137,12 @@ const { createPetPanelWindow } = require('./main-process/pet-panel-window');
 const { registerAgentIPC } = require('./main-process/ipc/agent');
 // 豆包 CLI 任务 IPC 收敛层（doubao-cli:*；业务在 main-process/doubao-cli/*）
 const { registerDoubaoCliIPC } = require('./main-process/ipc/doubao-cli');
+const { createExpertTeam } = require('./main-process/expert-team');
+const { registerExpertTeamIPC } = require('./main-process/ipc/expert-team');
 const { registerKnowledgeIPC } = require('./main-process/ipc/knowledge');
 const systemActions = require('./main-process/pet-agent/system-actions');
 let petManager = null;
+let expertTeam = null;
 let petPower = null;
 let doubaoPet = null;
 // 小忆面板窗口实例与「关闭文件夹窗口」菜单回调（均延迟就绪，经 getter 取用）
@@ -1857,6 +1860,13 @@ function buildTrayMenuTemplate() {
     { label: '开始番茄钟', click: () => mainWindow.webContents.send('start-pomodoro') },
     { type: 'separator' },
     { label: `桌面${petManager ? petManager.getConfig().name : '小忆'}`, type: 'checkbox', checked: petVisible, enabled: !!petManager, click: () => petManager && petManager.toggle() },
+    {
+      label: '桌宠团',
+      type: 'checkbox',
+      checked: !!expertTeam && expertTeam.getMode() === 'team',
+      enabled: !!expertTeam,
+      click: (item) => expertTeam && expertTeam.setMode(item.checked ? 'team' : 'pet'),
+    },
     { type: 'separator' },
     { label: '退出', click: () => {
       app.isQuitting = true;
@@ -6480,6 +6490,26 @@ const petQuickChat = createQuickChat({
   log: console,
 });
 
+/** 助理豆姐排班：一次非流式 LLM 调用，返回 JSON 文本（业务解析在 expert-team/daily-plan.js） */
+async function callExpertTeamLLM({ messages }) {
+  const { response } = await auditedDeepSeekCall({
+    module: 'expert_team_plan',
+    apiConfig: getAPIConfig(),
+    messages,
+    fetchOptions: { temperature: 0.3 },
+  });
+  if (!response || !response.ok) {
+    throw new Error(`LLM HTTP ${response ? response.status : 'NO_RESPONSE'}`);
+  }
+  if (response._fullContent) return response._fullContent;
+  try {
+    const data = await response.json();
+    return data?.choices?.[0]?.message?.content || '';
+  } catch (_) {
+    return '';
+  }
+}
+
 // 设置（LLM / dsh 任一面板）保存后，把最新解析配置同步到 dsh SDK 运行时与 Web 工作台。
 // 单例经 getter 实时获取，闭包不捕获；防抖合并同一轮设置保存中的多次写入。
 const { createDshConfigSync } = require('./main-process/dsh-config-sync');
@@ -11027,6 +11057,10 @@ app.whenReady().then(() => {
       getSetting,
       setSetting,
       updatePetSetting: (key, value) => {
+        if (key === 'pet.mode' && expertTeam) {
+          expertTeam.setMode(value === 'team' ? 'team' : 'pet');
+          return;
+        }
         if (!petManager) throw new Error('桌面宠物未启动，无法修改该设置');
         petManager.updateSetting(key, value);
       },
@@ -11180,6 +11214,7 @@ app.whenReady().then(() => {
       getPower: () => petPower,
       onConfigChange: () => refreshTrayPetItem(),
       onVisibilityChange: () => refreshTrayPetItem(),
+      toggleTeam: () => (expertTeam ? expertTeam.toggleMode() : null),
       // 快捷操作：入口统一延迟到装配完成后取用（面板未就绪时返回空）
       openPanel: (tab) => (agentPanelWindow ? agentPanelWindow.open(tab) : { ok: false }),
       closeFolderWindows: () => (agentCloseFolders ? agentCloseFolders() : null),
@@ -11187,6 +11222,35 @@ app.whenReady().then(() => {
     console.log('[Pet] Desktop pet initialized');
   } catch (e) {
     console.error('[Pet] Init error:', e);
+  }
+
+  // 桌宠团（3.8）：每日 8 位技能豆姐 + 点名呼唤；业务全部在 main-process/expert-team/*
+  try {
+    expertTeam = createExpertTeam({
+      getSetting,
+      setSetting,
+      getPet: () => petManager,
+      getMainWindow: () => mainWindow,
+      ensureMainWindow: () => {
+        if (!mainWindow) {
+          createWindow();
+        } else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        return mainWindow;
+      },
+      callLLM: callExpertTeamLLM,
+      getTasks: () => (db ? db.getTasks() : []),
+      onModeChange: () => refreshTrayPetItem(),
+      log: console,
+    });
+    registerExpertTeamIPC(expertTeam);
+    expertTeam.init();
+    console.log('[ExpertTeam] Initialized');
+  } catch (e) {
+    console.error('[ExpertTeam] Init error:', e);
   }
 
   // 桌宠右键「整理今日网址 → 记事本」：注入记事本与渲染层新增笔记通知

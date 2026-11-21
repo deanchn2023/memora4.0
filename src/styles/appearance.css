@@ -405,3 +405,9 @@ body.font-large  { --zoom-factor: 1.1; zoom: 1.1; }
   border-color: var(--primary-color);
   color: var(--primary-color);
 }
+
+.pet-mode-group .pet-btn.active {
+  border-color: var(--primary-color);
+  background: var(--primary-color);
+  color: #fff;
+}

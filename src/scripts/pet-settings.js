@@ -20,6 +20,10 @@
     'settings.pet.scaleDesc': '60% ~ 160%，调整后立即生效',
     'settings.pet.lookFollow': '眼神跟随',
     'settings.pet.lookFollowDesc': '鼠标靠近时桌宠会看向你，离开后回到正视',
+    'settings.pet.mode': '桌宠模式',
+    'settings.pet.modeDesc': '单宠陪伴；桌宠团由助理每天挑选 8 位技能豆姐上桌，其余可点名呼唤',
+    'settings.pet.modeSingle': '单宠',
+    'settings.pet.modeTeam': '桌宠团',
     'settings.pet.position': '初始位置',
     'settings.pet.positionDesc': '拖动桌宠到想要的位置后，点击「使用当前位置」保存',
     'settings.pet.useCurrent': '使用当前位置',
@@ -89,6 +93,10 @@
       ['petScaleDesc', 'settings.pet.scaleDesc'],
       ['petLookTitle', 'settings.pet.lookFollow'],
       ['petLookDesc', 'settings.pet.lookFollowDesc'],
+      ['petModeTitle', 'settings.pet.mode'],
+      ['petModeDesc', 'settings.pet.modeDesc'],
+      ['petModeSingle', 'settings.pet.modeSingle'],
+      ['petModeTeam', 'settings.pet.modeTeam'],
       ['petPosTitle', 'settings.pet.position'],
       ['petPosDesc', 'settings.pet.positionDesc'],
       ['petSetInitialPos', 'settings.pet.useCurrent'],
@@ -138,6 +146,56 @@
       }
     } catch (_) {}
     refreshPosition();
+    refreshMode();
+  }
+
+  let petMode = 'pet';
+
+  function updateModeButtons() {
+    const single = $('petModeSingle');
+    const team = $('petModeTeam');
+    if (single) single.classList.toggle('active', petMode !== 'team');
+    if (team) team.classList.toggle('active', petMode === 'team');
+  }
+
+  async function refreshMode() {
+    try {
+      const getState = api().expertTeamGetState;
+      const state = typeof getState === 'function' ? await getState() : null;
+      petMode = state && state.mode === 'team' ? 'team' : 'pet';
+    } catch (_) {
+      petMode = 'pet';
+    }
+    updateModeButtons();
+  }
+
+  function bindMode() {
+    const single = $('petModeSingle');
+    const team = $('petModeTeam');
+    if (!single || !team || single.dataset.petModeBound) return;
+    single.dataset.petModeBound = '1';
+    const apply = async (mode) => {
+      if (mode === petMode) return;
+      try {
+        const setMode = api().expertTeamSetMode;
+        if (typeof setMode !== 'function') {
+          toast('桌宠团服务未就绪，请稍后再试', 'error');
+          return;
+        }
+        const res = await setMode(mode);
+        petMode = res && res.mode === 'team' ? 'team' : 'pet';
+        updateModeButtons();
+        toast(petMode === 'team'
+          ? '已开启桌宠团，助理正在安排今天的 8 位豆姐'
+          : '已切回单宠模式');
+      } catch (e) {
+        toast('切换模式失败：' + (e && e.message ? e.message : e), 'error');
+        refreshMode();
+      }
+    };
+    single.addEventListener('click', () => apply('pet'));
+    team.addEventListener('click', () => apply('team'));
+    updateModeButtons();
   }
 
   function bindToggle() {
@@ -293,6 +351,19 @@
     bindScale();
     bindLookToggle();
     bindPosition();
+    bindMode();
+    // 托盘/桌宠团关闭时同步设置页按钮态
+    try {
+      const subscribe = api().expertTeamOnStateChanged;
+      if (typeof subscribe === 'function') {
+        subscribe((payload) => {
+          if (payload && payload.mode) {
+            petMode = payload.mode === 'team' ? 'team' : 'pet';
+            updateModeButtons();
+          }
+        });
+      }
+    } catch (_) {}
     // 语言切换后同步刷新本区块文案（这些节点用 id 绑定，不在全局 data-i18n 扫描范围）
     if (window.i18n && typeof window.i18n.onChange === 'function') {
       window.i18n.onChange(() => applyI18n());

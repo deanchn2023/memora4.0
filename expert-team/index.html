@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';" />
+  <title>豆姐桌宠专家团</title>
+  <link rel="stylesheet" href="team.css" />
+  <link rel="stylesheet" href="team-pop.css" />
+</head>
+<body>
+  <div id="stage">
+    <!-- 今日日程 -->
+    <section class="glass card" id="scheduleCard" data-hot="card">
+      <header class="card-head">
+        <span class="card-dot" style="--dot:#5B8FF9"></span>
+        <h2>今日日程</h2>
+        <span class="card-count" id="scheduleCount">0</span>
+      </header>
+      <ul class="list" id="scheduleList"></ul>
+      <p class="empty" id="scheduleEmpty">今天没有到期任务，适合推进长期事项。</p>
+    </section>
+
+    <!-- 助理安排 -->
+    <section class="glass card" id="planCard" data-hot="card">
+      <header class="card-head">
+        <span class="card-dot" style="--dot:#E8C87A"></span>
+        <h2>助理安排</h2>
+        <button class="mini-btn" id="refreshPlan" type="button" title="重新安排">↻</button>
+      </header>
+      <p class="plan-greeting" id="planGreeting">助理豆姐正在安排今天的 8 位豆姐…</p>
+      <p class="plan-focus" id="planFocus"></p>
+      <div class="plan-tags" id="planTags"></div>
+    </section>
+
+    <!-- 使用记录 -->
+    <section class="glass card" id="usageCard" data-hot="card">
+      <header class="card-head">
+        <span class="card-dot" style="--dot:#4FB3A5"></span>
+        <h2>今日使用</h2>
+        <span class="card-count" id="usageTotal">0</span>
+      </header>
+      <ul class="usage-list" id="usageList"></ul>
+      <p class="empty" id="usageEmpty">还没有使用记录，点一位豆姐试试。</p>
+    </section>
+
+    <!-- 最近任务 -->
+    <section class="glass card" id="taskCard" data-hot="card">
+      <header class="card-head">
+        <span class="card-dot" style="--dot:#9B7EDE"></span>
+        <h2>最近任务</h2>
+        <button class="mini-btn" id="openMain" type="button" title="打开 Memora">↗</button>
+      </header>
+      <ul class="task-list" id="taskList"></ul>
+      <p class="empty" id="taskEmpty">还没有豆包任务。</p>
+    </section>
+
+    <!-- 角色区 -->
+    <div id="team">
+      <div class="role-row" id="rolesTop"></div>
+      <button class="director" id="director" data-hot="role" type="button">
+        <span class="director-avatar">
+          <img id="directorImg" src="../pet/assets/doujie-team/director.png" alt="" draggable="false" />
+          <span class="fallback-emoji" id="directorEmoji">🧭</span>
+        </span>
+        <span class="director-info">
+          <strong id="directorName">助理豆姐</strong>
+          <em id="directorBubble">今天想让谁上桌？</em>
+        </span>
+      </button>
+      <div class="role-row" id="rolesBottom"></div>
+      <div class="role-row extra" id="rolesExtra"></div>
+    </div>
+
+    <!-- 点名呼唤 -->
+    <form id="summonBar" class="glass summon" data-hot="bar" autocomplete="off">
+      <span class="summon-icon">📣</span>
+      <input id="summonInput" type="text" placeholder="点名呼唤豆姐，例如：方案豆姐、翻译豆姐…" />
+      <button id="summonBtn" type="submit">呼唤</button>
+    </form>
+
+    <div class="tap-hint" id="tapHint">空白处可直接操作桌面</div>
+    <div class="toast hidden" id="toast"></div>
+
+    <!-- 快捷触发气泡 -->
+    <div class="pop hidden" id="rolePop" data-hot="pop">
+      <header class="pop-head">
+        <span class="pop-emoji" id="popEmoji">📊</span>
+        <div>
+          <strong id="popName">PPT豆姐</strong>
+          <em id="popSkill">绑定技能加载中…</em>
+        </div>
+        <button class="pop-close" id="popClose" type="button" aria-label="关闭">×</button>
+      </header>
+      <p class="pop-persona" id="popPersona"></p>
+      <div class="pop-chips" id="popChips"></div>
+      <textarea id="popPrompt" rows="3" placeholder="告诉豆姐要做什么…"></textarea>
+      <div class="pop-confirm hidden" id="popConfirm"></div>
+      <footer class="pop-actions">
+        <button class="ghost" id="popCancel" type="button">取消</button>
+        <button class="primary" id="popRun" type="button">交给豆姐</button>
+        <button class="primary hidden" id="popConfirmRun" type="button">确认执行</button>
+      </footer>
+    </div>
+  </div>
+  <script src="team-render.js"></script>
+  <script src="team.js"></script>
+</body>
+</html>
