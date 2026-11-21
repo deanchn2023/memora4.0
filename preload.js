@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAPIConfig: () => ipcRenderer.invoke('get-api-config'),
   setAPIConfig: (config) => ipcRenderer.invoke('set-api-config', config),
   clearAPIKey: () => ipcRenderer.invoke('clear-api-key'),
+  resetAPIConfig: () => ipcRenderer.invoke('reset-api-config'),
   testLLMConnection: (params) => ipcRenderer.invoke('test-llm-connection', params),
   
   // 全局 AI 模式控制（v2.3）
@@ -43,17 +44,90 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ccInstallTool: (params) => ipcRenderer.invoke('cc:install-tool', params),
   // DSH 模式（DeepSeek Harness，v4.0）
   dshInvoke: (data) => ipcRenderer.invoke('dsh:invoke', data),
+  dshGetStatus: () => ipcRenderer.invoke('dsh:get-status'),
   dshStop: () => ipcRenderer.invoke('dsh:stop'),
   dshNewSession: () => ipcRenderer.invoke('dsh:new-session'),
   dshTestConnection: () => ipcRenderer.invoke('dsh:test-connection'),
   dshGetConfig: () => ipcRenderer.invoke('dsh:get-config'),
   dshSetConfig: (config) => ipcRenderer.invoke('dsh:set-config', config),
   dshPickDirectory: () => ipcRenderer.invoke('dsh:pick-directory'),
+  // 小忆速记：知识跟随（豆包 CLI 低推理引擎）
+  knowledgeAskDoubao: (payload) => ipcRenderer.invoke('knowledge:ask-doubao', payload || {}),
   onDSHStream: (callback) => {
-    ipcRenderer.on('dsh:stream', (event, data) => callback(data));
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('dsh:stream', handler);
+    // 返回退订函数（skill 编排按会话监听，结束即注销；旧调用方可忽略返回值）
+    return () => ipcRenderer.removeListener('dsh:stream', handler);
   },
   removeDSHListeners: () => {
     ipcRenderer.removeAllListeners('dsh:stream');
+  },
+  // 原生 dsh Web 工作台（<webview> 嵌入）
+  dshWeb: {
+    start: () => ipcRenderer.invoke('dsh-web:start'),
+    stop: () => ipcRenderer.invoke('dsh-web:stop'),
+    restart: () => ipcRenderer.invoke('dsh-web:restart'),
+    status: () => ipcRenderer.invoke('dsh-web:status'),
+    syncTheme: (dark) => ipcRenderer.invoke('dsh:theme-sync', { dark: !!dark }),
+    onStatus: (callback) => {
+      const handler = (_event, status) => callback(status);
+      ipcRenderer.on('dsh-web:status', handler);
+      return () => ipcRenderer.removeListener('dsh-web:status', handler);
+    },
+  },
+  // dsh 运行时版本与一键升级
+  dshVersionInfo: () => ipcRenderer.invoke('dsh:version-info'),
+  dshCheckUpdate: (opts) => ipcRenderer.invoke('dsh:check-update', opts || {}),
+  dshUpgrade: (opts) => ipcRenderer.invoke('dsh:upgrade', opts || {}),
+  dshRestoreBuiltin: (opts) => ipcRenderer.invoke('dsh:restore-builtin', opts || {}),
+  dshSetRegistry: (registry) => ipcRenderer.invoke('dsh:set-registry', registry),
+  onDshUpgradeProgress: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('dsh:upgrade-progress', handler);
+    return () => ipcRenderer.removeListener('dsh:upgrade-progress', handler);
+  },
+  // dsh 随包 skills（tidymydesktop / drawnote）
+  dshEnsureSkills: () => ipcRenderer.invoke('dsh:ensure-skills'),
+  dshSkillStatus: (payload) => ipcRenderer.invoke('dsh:skill-status', payload || {}),
+  dshPrepareSkill: (payload) => ipcRenderer.invoke('dsh:prepare-skill', payload || {}),
+  dshFindOutput: (payload) => ipcRenderer.invoke('dsh:find-output', payload || {}),
+  dshReadImage: (payload) => ipcRenderer.invoke('dsh:read-image', payload || {}),
+  dshRevealOutput: (payload) => ipcRenderer.invoke('dsh:reveal-output', payload || {}),
+  onDshSkillLog: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('dsh:skill-log', handler);
+    return () => ipcRenderer.removeListener('dsh:skill-log', handler);
+  },
+  // 桌面宠物「小忆」：动作唤起路由（dsh / new-note / voice-note）
+  petOnOpen: (callback) => {
+    ipcRenderer.on('pet:open', (event, data) => callback(data));
+  },
+  // 桌面宠物：设置面板（显隐 / 名称 / 大小 / 初始位置 / 定时睡眠）
+  petGetConfig: () => ipcRenderer.invoke('pet:get-config'),
+  petSetEnabled: (enabled) => ipcRenderer.invoke('pet:set-enabled', !!enabled),
+  petSetOption: (key, value) => ipcRenderer.invoke('pet:set-option', { key, value }),
+  petGetPosition: () => ipcRenderer.invoke('pet:get-position'),
+  petSetInitialPosition: () => ipcRenderer.invoke('pet:set-initial-position'),
+  petResetPosition: () => ipcRenderer.invoke('pet:reset-position'),
+  petPowerStatus: () => ipcRenderer.invoke('pet:power-status'),
+  petPowerSleep: (minutes) => ipcRenderer.invoke('pet:power-sleep', minutes),
+  petPowerCancel: () => ipcRenderer.invoke('pet:power-cancel'),
+  // 桌面宠物：番茄钟运行态上报（渲染层 localStorage 是唯一真实来源，事件驱动）
+  petPomodoroState: (state) => ipcRenderer.send('pet:pomodoro-state', state),
+  // 桌面宠物：待办新增/完成即时事件（{type:'add'|'done', title?, bubble?}）
+  petTaskEvent: (payload) => ipcRenderer.send('pet:task-event', payload),
+  // 小忆面板：打开指定 Tab（chat / search / queue），可选 seed 预填
+  petPanelOpen: (payload) => ipcRenderer.invoke('pet:panel-open', payload || {}),
+  // 小忆能力：待办写作意图判定 / 执行 / 主进程回写通知
+  agentTaskIntent: (payload) => ipcRenderer.invoke('agent:task:intent', payload || {}),
+  agentTaskPreview: (payload) => ipcRenderer.invoke('agent:task:preview', payload || {}),
+  agentTaskRun: (payload) => ipcRenderer.invoke('agent:task:run', payload || {}),
+  agentTaskCancel: (payload) => ipcRenderer.invoke('agent:task:cancel', payload || {}),
+  agentTaskList: () => ipcRenderer.invoke('agent:task:list'),
+  onAgentTaskChanged: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('agent:task:changed', handler);
+    return () => ipcRenderer.removeListener('agent:task:changed', handler);
   },
   // 供应商管理（v3.0 多供应商）
   ccGetProviders: () => ipcRenderer.invoke('cc:get-providers'),
@@ -172,6 +246,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // v2.0 认证与远程配置
+  // 同步读取功能开关（渲染层守卫需尽早据此安装）
+  featureFlags: () => ipcRenderer.sendSync('app:get-feature-flags'),
   authLogin: (account, password, env, rememberMe) => ipcRenderer.invoke('auth:login', { account, password, env, rememberMe }),
   authLogout: () => ipcRenderer.invoke('auth:logout'),
   authGetState: () => ipcRenderer.invoke('auth:get-state'),
@@ -181,6 +257,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   authGetServerUrls: () => ipcRenderer.invoke('auth:get-server-urls'),
   authSetServerUrls: (urls) => ipcRenderer.invoke('auth:set-server-urls', { urls }),
   authResetServerUrls: (env) => ipcRenderer.invoke('auth:reset-server-urls', { env }),
+  // 本地账号（仅在功能开关打开时后端才挂载对应 handler）
+  localAuthRegister: (data) => ipcRenderer.invoke('local-auth:register', data),
+  localAuthLogin: (data) => ipcRenderer.invoke('local-auth:login', data),
+  localAuthResetCode: (data) => ipcRenderer.invoke('local-auth:reset-code', data),
+  localAuthResetPassword: (data) => ipcRenderer.invoke('local-auth:reset-password', data),
+  localAuthLogout: () => ipcRenderer.invoke('local-auth:logout'),
   configSync: () => ipcRenderer.invoke('config:sync'),
   configSetSource: (forceLocal) => ipcRenderer.invoke('config:set-source', { forceLocal }),
   configGetSource: () => ipcRenderer.invoke('config:get-source'),
@@ -204,6 +286,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 知识跟随
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
+  // 系统壳能力：在 Finder 中显示本地文件（不直接打开文件）
+  openInFinder: (p) => ipcRenderer.invoke('system:reveal-path', p),
   knowledgeSearchADP: (params) => ipcRenderer.invoke('knowledge:search-adp', params),
   knowledgeStopADP: () => ipcRenderer.invoke('knowledge:stop-adp'),
   knowledgeSearchLocal: (params) => ipcRenderer.invoke('knowledge:search-local', params),
@@ -291,16 +375,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // 记事本系统
   notebookAddNote: (note) => ipcRenderer.invoke('notebook-add-note', note),
+  notebookSaveAudio: (payload) => ipcRenderer.invoke('notebook:save-audio', payload),
   notebookSearch: (query) => ipcRenderer.invoke('notebook-search', query),
   notebookGetNotes: (category) => ipcRenderer.invoke('notebook-get-notes', category),
   notebookGetImage: (imagePath) => ipcRenderer.invoke('notebook:get-image', imagePath),
   notebookGetNote: (id) => ipcRenderer.invoke('notebook-get-note', id),
   notebookUpdateNote: (id, updates) => ipcRenderer.invoke('notebook-update-note', id, updates),
   notebookDeleteNote: (id, reason) => ipcRenderer.invoke('notebook-delete-note', id, reason),
+  notebookGetRelated: (noteId, limit) => ipcRenderer.invoke('notebook-get-related', noteId, limit),
   getUserDataPath: () => ipcRenderer.invoke('get-user-data-path'),
   notebookDeleteNotesByCategory: (category) => ipcRenderer.invoke('notebook-delete-notes-by-category', category),
   notebookGetStats: () => ipcRenderer.invoke('notebook-get-stats'),
   notebookGetCategories: () => ipcRenderer.invoke('notebook-get-categories'),
+
+  // 录音摘要总结（LLM 多模板）
+  recsummaryGetConfig: () => ipcRenderer.invoke('recsummary:get-config'),
+  recsummarySetConfig: (config) => ipcRenderer.invoke('recsummary:set-config', config),
+  recsummaryGenerate: (payload) => ipcRenderer.invoke('recsummary:generate', payload),
   notebookSaveCategories: (categories) => ipcRenderer.invoke('notebook-save-categories', categories),
   notebookExportMarkdown: (data) => ipcRenderer.invoke('notebook-export-markdown', data),
 
@@ -331,6 +422,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   artifactsSave: (data) => ipcRenderer.invoke('artifacts:save', data),
   artifactsDownloadAndSave: (data) => ipcRenderer.invoke('artifacts:download-and-save', data),
   ccExecuteCommand: (data) => ipcRenderer.invoke('cc:execute-command', data),
+
+  // 飞书云文档（知识资产）
+  feishuAuthStatus: () => ipcRenderer.invoke('feishu:auth-status'),
+  feishuAuthStart: () => ipcRenderer.invoke('feishu:auth-start'),
+  feishuAuthFinish: (data) => ipcRenderer.invoke('feishu:auth-finish', data),
+  feishuSync: (data) => ipcRenderer.invoke('feishu:sync', data || {}),
+  feishuList: (data) => ipcRenderer.invoke('feishu:list', data || {}),
+  feishuOpen: (data) => ipcRenderer.invoke('feishu:open', data),
+
+  // 豆包输出物（知识资产）
+  doubaoScan: () => ipcRenderer.invoke('doubao:scan'),
+  doubaoList: (data) => ipcRenderer.invoke('doubao:list', data || {}),
+  doubaoReveal: (data) => ipcRenderer.invoke('doubao:reveal', data),
+  doubaoOpen: (data) => ipcRenderer.invoke('doubao:open', data),
+  doubaoGetDir: () => ipcRenderer.invoke('doubao:get-dir'),
+  doubaoSetDir: (data) => ipcRenderer.invoke('doubao:set-dir', data),
+  doubaoPickDir: () => ipcRenderer.invoke('doubao:pick-dir'),
 
   // 会话导出/导入
   sessionExport: (data) => ipcRenderer.invoke('session:export', data),
@@ -649,6 +757,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners('asr:started');
   },
 
+  // ASR 逐句时间戳旁车（按录音文件路径存取，不进入记事本正文）
+  audioSegmentsSave: (payload) => ipcRenderer.invoke('audio-segments:save', payload),
+  audioSegmentsGet: (audioPath) => ipcRenderer.invoke('audio-segments:get', audioPath),
+  audioSegmentsDelete: (audioPath) => ipcRenderer.invoke('audio-segments:delete', audioPath),
+  // 知识跟随问答：按 id upsert / 删除（旁车 answers 字段）
+  audioSegmentsAppendAnswer: (payload) => ipcRenderer.invoke('audio-segments:append-answer', payload),
+  audioSegmentsDeleteAnswer: (payload) => ipcRenderer.invoke('audio-segments:delete-answer', payload),
+
+  // 语音工作台（波形 / 导出 / 片段 / AI 章节关键词 / 翻译）
+  audioWaveform: (payload) => ipcRenderer.invoke('audio:waveform', payload),
+  audioExport: (payload) => ipcRenderer.invoke('audio:export', payload),
+  audioClip: (payload) => ipcRenderer.invoke('audio:clip', payload),
+  audioAnalyze: (payload) => ipcRenderer.invoke('audio:analyze', payload),
+  audioTranslate: (payload) => ipcRenderer.invoke('audio:translate', payload),
+
   // ===== v3.1 多任务并发 =====
   // 任务生命周期管理
   taskStart: (data) => ipcRenderer.invoke('task:start', data),
@@ -661,4 +784,128 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeTaskStreamListeners: () => {
     ipcRenderer.removeAllListeners('task:stream');
   },
+
+  // ===== v3.4 保险库（私密区域） =====
+  vault: {
+    status: () => ipcRenderer.invoke('vault:status'),
+    setup: (password) => ipcRenderer.invoke('vault:setup', { password }),
+    unlock: (payload) => ipcRenderer.invoke('vault:unlock', payload),
+    lock: () => ipcRenderer.invoke('vault:lock'),
+    changePassword: (newPassword) => ipcRenderer.invoke('vault:change-password', { newPassword }),
+    list: (search) => ipcRenderer.invoke('vault:list', { search }),
+    get: (id) => ipcRenderer.invoke('vault:get', { id }),
+    saveNote: (data) => ipcRenderer.invoke('vault:save-note', data),
+    importNote: (data) => ipcRenderer.invoke('vault:import-note', data || {}),
+    updateNote: (data) => ipcRenderer.invoke('vault:update-note', data || {}),
+    delete: (id) => ipcRenderer.invoke('vault:delete', { id }),
+    setEncrypted: (ids, encrypted) => ipcRenderer.invoke('vault:set-encrypted', { ids, encrypted }),
+    importFiles: (data) => ipcRenderer.invoke('vault:import-files', data || {}),
+    openFile: (id) => ipcRenderer.invoke('vault:open-file', { id }),
+    exportEntry: (data) => ipcRenderer.invoke('vault:export-entry', data),
+    logs: (limit) => ipcRenderer.invoke('vault:logs', { limit }),
+    engine: () => ipcRenderer.invoke('vault:engine'),
+    setMode: (mode) => ipcRenderer.invoke('vault:set-mode', { mode }),
+    chooseSecureRoot: () => ipcRenderer.invoke('vault:choose-secure-root'),
+    migrate: (data) => ipcRenderer.invoke('vault:migrate', data),
+    migrationState: () => ipcRenderer.invoke('vault:migration-state'),
+    exportAll: (data) => ipcRenderer.invoke('vault:export-all', data),
+    onMigrationProgress: (cb) => {
+      const f = (_e, p) => cb(p);
+      ipcRenderer.on('vault:migration-progress', f);
+      return () => ipcRenderer.removeListener('vault:migration-progress', f);
+    },
+    onExportProgress: (cb) => {
+      const f = (_e, p) => cb(p);
+      ipcRenderer.on('vault:export-progress', f);
+      return () => ipcRenderer.removeListener('vault:export-progress', f);
+    },
+    onImportProgress: (cb) => {
+      const f = (_e, p) => cb(p);
+      ipcRenderer.on('vault:import-progress', f);
+      return () => ipcRenderer.removeListener('vault:import-progress', f);
+    }
+  },
+  doclib: {
+    status: () => ipcRenderer.invoke('doclib:status'),
+    addRoot: (payload) => ipcRenderer.invoke('doclib:add-root', payload || {}),
+    removeRoot: (key) => ipcRenderer.invoke('doclib:remove-root', { key }),
+    scan: () => ipcRenderer.invoke('doclib:scan'),
+    list: (search) => ipcRenderer.invoke('doclib:list', { search }),
+    edges: () => ipcRenderer.invoke('doclib:edges'),
+    impact: (id, depth) => ipcRenderer.invoke('doclib:impact', { id, depth }),
+    removePath: (docId, p) => ipcRenderer.invoke('doclib:remove-path', { docId, path: p }),
+    openPath: (p) => ipcRenderer.invoke('doclib:open-path', { path: p }),
+    toSecure: (docId, p) => ipcRenderer.invoke('doclib:to-secure', { docId, path: p }),
+    getConfig: () => ipcRenderer.invoke('doclib:get-config'),
+    setConfig: (patch) => ipcRenderer.invoke('doclib:set-config', patch || {}),
+    resetConfig: () => ipcRenderer.invoke('doclib:reset-config'),
+    customers: () => ipcRenderer.invoke('doclib:customers'),
+    chooseDir: () => ipcRenderer.invoke('doclib:choose-dir'),
+    authorizedRoots: (payload) => ipcRenderer.invoke('doclib:authorized-roots', payload || {}),
+    plan: (payload) => ipcRenderer.invoke('doclib:plan', payload || {}),
+    applyPlan: (items, sourceRoot) => ipcRenderer.invoke('doclib:apply-plan', { items, sourceRoot }),
+    placements: () => ipcRenderer.invoke('doclib:placements'),
+    changes: () => ipcRenderer.invoke('doclib:changes'),
+    dedup: () => ipcRenderer.invoke('doclib:dedup'),
+    setPrimary: (payload) => ipcRenderer.invoke('doclib:set-primary', payload || {}),
+    cleanupDuplicates: (payload) => ipcRenderer.invoke('doclib:cleanup-duplicates', payload || {}),
+    brokenLinks: () => ipcRenderer.invoke('doclib:broken-links'),
+    healBroken: () => ipcRenderer.invoke('doclib:heal-broken'),
+    auditList: () => ipcRenderer.invoke('doclib:audit-list'),
+    undoBatch: (batchId) => ipcRenderer.invoke('doclib:undo-batch', { batchId }),
+    restoreBatch: (payload) => ipcRenderer.invoke('doclib:restore-batch', payload || {}),
+    syncRefs: (payload) => ipcRenderer.invoke('doclib:sync-refs', payload || {}),
+    pickFiles: () => ipcRenderer.invoke('doclib:pick-files'),
+    hashFiles: (paths) => ipcRenderer.invoke('doclib:hash-files', { paths }),
+    clipboardPaths: () => ipcRenderer.invoke('doclib:clipboard-paths'),
+    mediaBytes: (filePath) => ipcRenderer.invoke('doclib:media-bytes', { filePath }),
+    classifyNote: (payload) => ipcRenderer.invoke('doclib:classify-note', payload || {}),
+    resolveUrl: (url) => ipcRenderer.invoke('doclib:resolve-url', { url }),
+    schedulerTick: () => ipcRenderer.invoke('doclib:scheduler-tick'),
+    schedulerStatus: () => ipcRenderer.invoke('doclib:scheduler-status'),
+    search: (payload) => ipcRenderer.invoke('doclib:search', payload || {}),
+    searchStatus: () => ipcRenderer.invoke('doclib:search-status'),
+    desktopPath: () => ipcRenderer.invoke('doclib:desktop-path'),
+    managedRoots: (payload) => ipcRenderer.invoke('doclib:managed-roots', payload || {}),
+    getOrganizeRules: () => ipcRenderer.invoke('doclib:organize-rules-get'),
+    setOrganizeRules: (payload) => ipcRenderer.invoke('doclib:organize-rules-set', payload || {}),
+    organizePreview: (payload) => ipcRenderer.invoke('doclib:organize-preview', payload || {}),
+    organizeApply: (payload) => ipcRenderer.invoke('doclib:organize-apply', payload || {}),
+    versions: (payload) => ipcRenderer.invoke('doclib:versions', payload || {}),
+    versionSetPrimary: (payload) => ipcRenderer.invoke('doclib:version-set-primary', payload || {}),
+    dupScan: (payload) => ipcRenderer.invoke('doclib:dup-scan', payload || {}),
+    dupApply: (payload) => ipcRenderer.invoke('doclib:dup-apply', payload || {}),
+    dupUndo: (payload) => ipcRenderer.invoke('doclib:dup-undo', payload || {}),
+    trashList: (payload) => ipcRenderer.invoke('doclib:trash-list', payload || {}),
+    trashRestore: (payload) => ipcRenderer.invoke('doclib:trash-restore', payload || {}),
+    trashPurge: (payload) => ipcRenderer.invoke('doclib:trash-purge', payload || {})
+  },
+  notebookExtras: {
+    saveAttachment: (payload) => ipcRenderer.invoke('notebook:save-attachment', payload),
+    exportNote: (payload) => ipcRenderer.invoke('notebook:export-note', payload),
+    openAttachment: (id) => ipcRenderer.invoke('notebook:open-attachment', { id }),
+    attachmentDataUrl: (id) => ipcRenderer.invoke('notebook:attachment-dataurl', { id }),
+    attachmentBytes: (id) => ipcRenderer.invoke('notebook:attachment-bytes', { id }),
+    deleteAttachment: (id) => ipcRenderer.invoke('notebook:delete-attachment', { id }),
+    listFolders: () => ipcRenderer.invoke('notebook:folders-list'),
+    createFolder: (payload) => ipcRenderer.invoke('notebook:folder-create', payload),
+    addNotesToFolder: (payload) => ipcRenderer.invoke('notebook:folder-add-notes', payload),
+    removeNoteFromFolder: (payload) => ipcRenderer.invoke('notebook:folder-remove-note', payload),
+    renameFolder: (payload) => ipcRenderer.invoke('notebook:folder-rename', payload),
+    deleteFolder: (id) => ipcRenderer.invoke('notebook:folder-delete', { folderId: id })
+  },
+  gateway: {
+    info: () => ipcRenderer.invoke('gateway:info')
+  },
+  // 对话配置（与网关/MCP 共用主进程 configService；secret 只写不回显）
+  config: {
+    listSchema: (opts) => ipcRenderer.invoke('config:list-schema', opts || {}),
+    getValues: (opts) => ipcRenderer.invoke('config:get-values', opts || {}),
+    setValues: (opts) => ipcRenderer.invoke('config:set-values', opts || {}),
+    resetValues: (opts) => ipcRenderer.invoke('config:reset-values', opts || {}),
+    audit: (limit) => ipcRenderer.invoke('config:audit', { limit }),
+    onChanged: (callback) => {
+      ipcRenderer.on('config:changed', (event, payload) => callback(payload));
+    }
+  }
 });

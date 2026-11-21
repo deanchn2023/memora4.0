@@ -122,15 +122,40 @@ Object.assign(App, {
     task.reminders = Reminder.calculateReminders(task);
     Store.updateTask(task.id, { reminders: task.reminders });
     
-    if (document.getElementById('syncCalendar').checked && window.electronAPI) {
-      window.electronAPI.addToCalendar(task);
-    }
-    
     this.hideClipboardDetector();
     this.renderTaskList();
     Calendar.render();
-    
-    this.showToast('任务已创建');
+
+    // 待办一定保存在 Memora 内；是否再写入系统日历由「设置 → 同步到系统日历」总开关决定
+    this.syncTaskToCalendar(task, '任务已创建');
+  },
+
+  // 同步任务到 macOS 日历：受设置总开关 syncSystemCalendar 门控（默认关闭），并反馈真实结果
+  async syncTaskToCalendar(task, successToast = '任务已创建') {
+    let enabled = false;
+    try {
+      enabled = typeof Store !== 'undefined' && Store.getSettings().syncSystemCalendar === true;
+    } catch (e) {
+      enabled = false;
+    }
+    // 总开关关闭：仅保存在 Memora，不调用系统日历
+    if (!enabled || !window.electronAPI?.addToCalendar) {
+      this.showToast(successToast);
+      return;
+    }
+    try {
+      const r = await window.electronAPI.addToCalendar(task);
+      if (r && r.success) {
+        this.showToast(`${successToast}，已加入系统日历`);
+      } else if (r && r.permissionDenied) {
+        this.showToast('⚠️ 待办已保存，但未加入系统日历：请在「系统设置 → 隐私与安全性 → 自动化」中允许 Memora 控制“日历”', 'error', 8000);
+      } else {
+        this.showToast(`⚠️ 待办已保存，但加入系统日历失败：${(r && r.error) ? String(r.error).slice(0, 80) : '未知错误'}`, 'error', 6000);
+      }
+    } catch (err) {
+      console.error('[Calendar] addToCalendar 调用异常:', err);
+      this.showToast('⚠️ 待办已保存，但加入系统日历异常', 'error');
+    }
   },
 
   editClipboardTask() {

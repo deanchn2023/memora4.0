@@ -329,3 +329,79 @@
 body.font-small { --zoom-factor: 0.9; zoom: 0.9; }
 body.font-medium { --zoom-factor: 1;   zoom: 1; }
 body.font-large  { --zoom-factor: 1.1; zoom: 1.1; }
+
+/* 桌面宠物配置项 */
+.appearance-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.pet-name-input {
+  width: 132px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.pet-name-input:focus {
+  border-color: var(--primary-color);
+}
+
+.pet-avatar-select {
+  min-width: 120px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.pet-avatar-select:focus {
+  border-color: var(--primary-color);
+}
+
+.pet-scale-range {
+  width: 140px;
+  accent-color: var(--primary-color);
+}
+
+.pet-scale-value {
+  min-width: 40px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pet-pos-text {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.pet-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.pet-btn:hover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}

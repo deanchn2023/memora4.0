@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src http: https: wss:; font-src 'self' data:;">
-  <title>Memora</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob:; connect-src http: https: wss:; font-src 'self' data:;">
+  <title>Memora Vault</title>
   <link rel="stylesheet" href="styles/main.css">
   <link rel="stylesheet" href="styles/components.css">
   <link rel="stylesheet" href="styles/knowledge.css">
@@ -20,8 +20,28 @@
   <link rel="stylesheet" href="styles/expert.css">
   <link rel="stylesheet" href="styles/voice-asr.css">
   <link rel="stylesheet" href="styles/performance.css">
+  <link rel="stylesheet" href="styles/vault.css">
+  <link rel="stylesheet" href="styles/doclibPanels.css">
+  <link rel="stylesheet" href="styles/audioKnowledgeExtras.css">
+  <link rel="stylesheet" href="styles/audio-workspace.css">
+  <link rel="stylesheet" href="styles/voice-capture.css">
+  <link rel="stylesheet" href="styles/knowledge-follow.css">
+  <link rel="stylesheet" href="styles/configOverview.css">
+  <link rel="stylesheet" href="styles/dsh-web.css">
+  <!-- 渲染模式依赖 -->
+  <link rel="stylesheet" href="vendor/highlight-github.min.css" media="(prefers-color-scheme: light)">
+  <link rel="stylesheet" href="vendor/highlight-github-dark.min.css" media="(prefers-color-scheme: dark)">
+  <!-- 解耦骨架：事件总线 / 模块注册器 / 服务定位器（须最先加载） -->
+  <script src="core/eventBus.js"></script>
+  <script src="core/moduleRegistry.js"></script>
+  <script src="core/serviceLocator.js"></script>
+  <script src="vendor/highlight.min.js"></script>
+  <script src="vendor/marked.min.js"></script>
   <script src="scripts/i18n.js"></script>
+  <script src="scripts/auth/localAuthGuard.js"></script>
+  <script src="scripts/paste-utils.js"></script>
   <script src="scripts/richEditor.js"></script>
+  <script src="scripts/richEditorLinks.js"></script>
   <script src="scripts/relationshipSchema.js"></script>
   <script src="scripts/relationshipStore.js"></script>
   <script src="scripts/relationship.js"></script>
@@ -32,7 +52,7 @@
     <div class="titlebar">
       <div class="titlebar-drag">
         <div class="app-logo">M</div>
-        <span class="app-title">Memora</span>
+        <span class="app-title">Memora Vault</span>
       </div>
       <div class="titlebar-controls">
         <button class="titlebar-btn minimize" onclick="electronAPI.minimizeWindow()">
@@ -61,6 +81,8 @@
           <button class="view-tab" data-view="knowledge" data-i18n="nav.knowledge">知识</button>
           <button class="view-tab" data-view="documents" data-i18n="nav.documents">资产</button>
           <button class="view-tab" data-view="insight" data-i18n="nav.insight">洞察</button>
+          <button class="view-tab" data-view="doclib" data-i18n="nav.doclib">文档库</button>
+          <button class="view-tab view-tab-vault" data-view="vault" data-i18n="nav.safe">保险箱</button>
         </div>
         <div class="date-navigator">
           <button class="nav-btn" id="prevDate">◀</button>
@@ -69,12 +91,12 @@
           <button class="today-btn" id="todayBtn" data-i18n="nav.today">今天</button>
         </div>
         <div class="header-actions">
-          <!-- AI 模式全局切换（始终显示） -->
-          <div class="ai-mode-toggle" id="aiModeToggle">
+          <!-- v3.6：旧四模式切换已下线（AI 入口统一为原生 dsh Web 工作台），保留 DOM 以兼容存量绑定 -->
+          <div class="ai-mode-toggle hidden" id="aiModeToggle" hidden>
             <button class="ai-mode-btn" data-mode="agent" id="aiModeAgent">🤖 Agent</button>
             <button class="ai-mode-btn" data-mode="llm" id="aiModeLLM">💬 LLM</button>
-            <button class="ai-mode-btn active" data-mode="cc" id="aiModeCC">🧠 M-Agent</button>
-            <button class="ai-mode-btn" data-mode="dsh" id="aiModeDSH">🐋 DSH</button>
+            <button class="ai-mode-btn" data-mode="cc" id="aiModeCC">🧠 M-Agent</button>
+            <button class="ai-mode-btn active" data-mode="dsh" id="aiModeDSH">🐋 DSH</button>
           </div>
           <button class="ai-assistant-btn" id="openAIAssistantBtn" data-tooltip="AI助手"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4"/><circle cx="12" cy="3" r="1" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><path d="M9.5 15.5c1 .6 4 .6 5 0"/><path d="M2 12v3"/><path d="M22 12v3"/></svg></button>
           <button class="audit-btn" id="openAuditBtn" data-tooltip="审计日志"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></button>
@@ -154,8 +176,8 @@
                 </div>
               </div>
               <div class="task-add-row">
-                <button class="add-task-btn" id="addTaskBtn" data-i18n="task.newTask">+ 新建</button>
-                <button class="voice-input-btn" id="voiceInputBtn" title="语音输入" data-i18n-title="voice.input">
+                <button class="add-task-btn" id="addTaskBtn" data-i18n="task.newTask">+ 新建待办</button>
+                <button class="voice-input-btn" id="voiceInputBtn" title="小忆速记" data-i18n-title="voice.newVoiceNote">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
                     <path d="M19 10v1a7 7 0 0 1-14 0v-1"/>
@@ -188,7 +210,342 @@
         </div>
 
         <div class="main-view">
-          <!-- 日历视图容器 -->
+<div class="vault-view doclib-view hidden" id="doclibView">
+  <div class="doclib-panel" id="doclibPanel"></div>
+</div>
+<div class="vault-view hidden" id="vaultView">
+  <div class="vault-topbar">
+    <div class="vault-heading">
+      <div class="vault-title" id="vaultTitle">保险箱</div>
+      <div class="vault-subtitle" id="vaultSubtitle"></div>
+    </div>
+    <div class="vault-search">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="vaultSearchInput">
+    </div>
+    <div class="vault-actions">
+      <button class="vault-btn ghost" id="vaultImportBtn"></button>
+      <button class="vault-btn ghost hidden" id="vaultLockBtn"></button>
+      <button class="vault-btn ghost" id="vaultLogsBtn"></button>
+      <button class="vault-btn ghost" id="vaultEngineBtn"></button>
+    </div>
+  </div>
+  <div class="vault-body">
+    <div class="vault-list" id="vaultList"></div>
+  </div>
+</div>
+<div class="task-compose-view hidden" id="taskComposeView">
+          <div class="task-compose-header">
+            <button type="button" class="task-compose-back" id="taskComposeBack" title="返回">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              <span>返回</span>
+            </button>
+            <h3 class="task-compose-title" id="modalTitle" data-i18n="task.newTaskTitle">新建任务</h3>
+            <span class="task-compose-header-spacer"></span>
+          </div>
+          <div class="task-compose-body">
+        <!-- AI分析输入框 -->
+        <div class="form-group">
+          <label>📝 AI智能分析（输入任务描述，AI自动创建待办）</label>
+          <div id="aiTaskInputEditor"></div>
+          <!-- 录音指示器 -->
+          <div class="voice-recording-indicator hidden" id="modalVoiceIndicator">
+            <span class="rec-dot"></span>
+            <span class="rec-text" id="modalVoiceStatus">正在连接语音识别服务...</span>
+            <span class="rec-timer" id="modalVoiceTimer">00:00</span>
+            <button class="rec-stop-btn" id="modalVoiceStopBtn">停止</button>
+          </div>
+          <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
+            <button class="btn primary small" id="aiAnalyzeBtn">🤖 AI分析待办</button>
+            <button class="modal-voice-btn" id="aiVoiceInputBtn" title="语音输入">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+                <path d="M19 10v1a7 7 0 0 1-14 0v-1"/>
+                <line x1="12" y1="18" x2="12" y2="22"/>
+              </svg>
+              语音输入
+            </button>
+            <button class="btn secondary small" id="aiSaveToNoteBtn">📝 保存到记事本</button>
+            <button class="btn secondary small" id="aiExtractMemoryBtn">🧠 提炼到记忆</button>
+            <button class="btn secondary small" id="aiSaveAsQuestionBtn">❓ 记录问题</button>
+          </div>
+        </div>
+        
+        <!-- AI分析结果 -->
+        <div class="ai-analysis-result hidden" id="aiAnalysisResult">
+          <div class="analysis-header">
+            <span class="analysis-title">AI分析结果</span>
+            <span class="confidence-badge" id="analysisConfidence">置信度: 0%</span>
+          </div>
+          <div class="analysis-content" id="analysisContent"></div>
+        </div>
+        
+        <div class="form-group">
+          <label for="taskTitle">任务标题</label>
+          <input type="text" id="taskTitle" placeholder="输入任务标题">
+        </div>
+        <div class="form-group">
+          <label for="taskDesc">任务描述</label>
+          <textarea id="taskDesc" placeholder="输入任务描述（可选）"></textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="taskDue">截止时间</label>
+            <input type="datetime-local" id="taskDue">
+          </div>
+          <div class="form-group">
+            <label for="taskDuration">预估时长（分钟）</label>
+            <input type="number" id="taskDuration" value="60" min="5" max="480">
+          </div>
+        </div>
+        
+        <!-- 番茄钟设置 -->
+        <div class="form-group">
+          <label for="taskPomodoros">🍅 番茄钟数量</label>
+          <div class="pomodoro-selector">
+            <button class="pomodoro-btn" data-pomodoros="1">1</button>
+            <button class="pomodoro-btn" data-pomodoros="2">2</button>
+            <button class="pomodoro-btn" data-pomodoros="3">3</button>
+            <button class="pomodoro-btn" data-pomodoros="4">4</button>
+            <button class="pomodoro-btn active" data-pomodoros="auto">智能分配</button>
+          </div>
+          <input type="hidden" id="taskPomodoros" value="auto">
+          <div class="pomodoro-hint" id="pomodoroHint" style="margin-top: 8px; font-size: 12px; color: var(--text-secondary);">
+            智能分配：根据任务时长自动计算番茄钟数量（每个番茄25分钟）
+          </div>
+        </div>
+        
+        <div class="form-group">
+          <label for="taskPriority">优先级</label>
+          <select id="taskPriority">
+            <option value="low">低</option>
+            <option value="medium" selected>中</option>
+            <option value="high">高</option>
+          </select>
+        </div>
+        
+        <!-- 周期性重复设置 -->
+        <div class="form-group">
+          <label for="taskRecurrence">🔁 重复</label>
+          <select id="taskRecurrence">
+            <option value="none">不重复</option>
+            <option value="daily">每天</option>
+            <option value="weekdays">工作日（周一至周五）</option>
+            <option value="weekly">每周</option>
+            <option value="biweekly">隔周</option>
+            <option value="monthly">每月</option>
+            <option value="custom">自定义间隔</option>
+          </select>
+        </div>
+        <div class="form-row hidden" id="recurrenceCustomRow">
+          <div class="form-group">
+            <label for="recurrenceInterval">间隔</label>
+            <input type="number" id="recurrenceInterval" value="2" min="1" max="365">
+          </div>
+          <div class="form-group">
+            <label for="recurrenceUnit">单位</label>
+            <select id="recurrenceUnit">
+              <option value="day">天</option>
+              <option value="week">周</option>
+              <option value="month">月</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group hidden" id="recurrenceWeeklyDaysRow">
+          <label>重复日</label>
+          <div class="weekdays-selector">
+            <button type="button" class="weekday-btn" data-day="1">一</button>
+            <button type="button" class="weekday-btn" data-day="2">二</button>
+            <button type="button" class="weekday-btn" data-day="3">三</button>
+            <button type="button" class="weekday-btn" data-day="4">四</button>
+            <button type="button" class="weekday-btn" data-day="5">五</button>
+            <button type="button" class="weekday-btn" data-day="6">六</button>
+            <button type="button" class="weekday-btn" data-day="0">日</button>
+          </div>
+        </div>
+        <div class="form-group hidden" id="recurrenceEndDateRow">
+          <label for="recurrenceEndDate">重复截止日期</label>
+          <input type="date" id="recurrenceEndDate">
+        </div>
+        
+        <div class="form-group">
+          <label for="taskType">任务类型</label>
+          <select id="taskType">
+            <option value="manual">手动待办</option>
+            <option value="ai_scheduled">🤖 AI 小助手（到时自动提交给 AI 执行）</option>
+          </select>
+        </div>
+
+        <div class="form-group hidden" id="aiExpertGroup">
+          <label for="taskExpert">指定 AI 专家</label>
+          <select id="taskExpert">
+            <option value="">默认助手</option>
+          </select>
+          <div style="margin-top:6px;font-size:11px;color:var(--text-tertiary);">
+            任务到期时，任务内容将自动作为 prompt 提交给选定的 AI 专家
+          </div>
+        </div>
+        
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="isAllDay" value="true">
+            <span>全天任务</span>
+          </label>
+        </div>
+          </div>
+          <div class="task-compose-footer">
+                    <button class="btn secondary" id="cancelTask">取消</button>
+        <button class="btn primary" id="saveTask">保存</button>
+          </div>
+        </div>
+
+<!-- ============ 音频知识阅读视图 ============ -->
+<div class="audio-knowledge-view hidden" id="audioKnowledgeView">
+  <div class="ak-topbar">
+    <button type="button" class="ak-back" id="akBack" title="返回">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      <span>返回</span>
+    </button>
+    <span class="ak-topbar-label">音频知识</span>
+  </div>
+
+  <div class="ak-scroll" id="akScroll">
+    <div class="ak-column">
+      <!-- 标题区 -->
+      <header class="ak-header">
+        <h1 class="ak-title" id="akTitle">—</h1>
+        <span class="ak-subtitle" id="akCreatedAt">—</span>
+      </header>
+
+      <!-- 标签栏（横向滑动） -->
+      <div class="ak-tags" id="akTags">
+        <button class="ak-tag ak-tag-add" id="akTagAdd" title="添加标签">+</button>
+      </div>
+
+      <!-- 正文预览：只读，点击直接打开全屏编辑器 -->
+      <div class="ak-inline-edit" id="akInlineEdit">
+        <textarea class="ak-inline-edit-body" id="akInlineEditBody" rows="3" readonly
+                  placeholder="点击编辑记事项正文…" aria-label="记事项正文" title="点击打开编辑器"></textarea>
+      </div>
+
+      <!-- 音频播放器卡片 -->
+      <div class="ak-player">
+        <audio id="akAudio" preload="metadata"></audio>
+        <div class="ak-progress-row">
+          <span class="ak-time" id="akCurTime">00:00:00</span>
+          <div class="ak-progress" id="akProgress">
+            <div class="ak-progress-buffered" id="akBuffered"></div>
+            <div class="ak-progress-fill" id="akProgressFill"></div>
+            <div class="ak-progress-thumb" id="akProgressThumb"></div>
+          </div>
+          <span class="ak-time" id="akTotTime">00:09:59</span>
+        </div>
+        <div class="ak-controls">
+          <button class="ak-ctrl" id="akBtnList" title="列表 / 音轨切换">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.6" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="3.6" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="3.6" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="ak-ctrl ak-skip" id="akBtnRewind" title="后退 15 秒">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 8 5 12l6 4"/><path d="M19 8l-6 4 6 4"/></svg>
+            <span class="ak-skip-num">15</span>
+          </button>
+          <button class="ak-ctrl ak-play" id="akBtnPlay" title="播放 / 暂停">
+            <svg id="akIconPlay" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.52.85l10.2-6.5a1 1 0 0 0 0-1.7L9.52 4.65A1 1 0 0 0 8 5.5z"/></svg>
+            <svg id="akIconPause" class="hidden" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg>
+          </button>
+          <button class="ak-ctrl ak-skip ak-skip-fwd" id="akBtnForward" title="前进 15 秒">
+            <span class="ak-skip-num">15</span>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8l6 4-6 4"/><path d="M5 8l6 4-6 4"/></svg>
+          </button>
+          <button class="ak-ctrl ak-speed" id="akBtnSpeed" title="播放倍速">1.0x</button>
+        </div>
+      </div>
+
+      <!-- 内容 Tab -->
+      <div class="ak-tabs">
+        <button class="ak-tab active" data-ak-tab="transcript">录音转译</button>
+        <button class="ak-tab" data-ak-tab="summary">录音摘要总结</button>
+        <button class="ak-tab" data-ak-tab="append">追加录音</button>
+      </div>
+
+      <!-- 正文面板 -->
+      <div class="ak-panel" id="akPanelTranscript">
+        <div class="ak-transcript" id="akTranscript"></div>
+        <p class="ak-transcript-hint" id="akTranscriptHint">点击句子播放对应录音片段 · 文本可选中复制</p>
+      </div>
+      <div class="ak-panel hidden" id="akPanelSummary">
+        <div class="ak-summary-bar">
+          <button class="btn secondary" id="akSummaryGenBtn">🔄 重新生成</button>
+          <span id="akSummaryStatus" class="ak-summary-status"></span>
+        </div>
+        <div class="ak-summary" id="akSummaryBody"></div>
+      </div>
+      <div class="ak-panel hidden" id="akPanelAppend">
+        <div class="ak-append-list" id="akAppendList"></div>
+        <div class="ak-append-audio">
+          <div class="ak-append-audio-icon">🎙️</div>
+          <p class="ak-append-audio-title">追加一段录音</p>
+          <p class="ak-append-audio-desc">将前往「新建」页面录制新录音，保存后会自动关联到本条音频知识。</p>
+          <button type="button" class="btn primary" id="akAppendAudioBtn">前往新建并录音</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 笔记编辑器（新建 / 编辑，参考音频知识视图） ============ -->
+<div class="note-editor-view hidden" id="noteEditorView">
+  <div class="ne-topbar">
+    <button type="button" class="ne-back" id="neBack">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      <span data-i18n="notebook.editor.back">返回</span>
+    </button>
+    <span class="ne-topbar-label" id="neTopbarLabel" data-i18n="notebook.editor.new">新建笔记</span>
+    <span class="ne-topbar-spacer"></span>
+    <button type="button" class="ne-drawnote-btn" id="neDrawNoteBtn" title="DrawNote">
+      🎨 <span data-i18n="notebook.editor.drawNote">精美图片</span>
+    </button>
+  </div>
+  <div class="ne-scroll" id="neScroll">
+    <div class="ne-column">
+      <input type="text" class="ne-title" id="neTitle" placeholder="标题" data-i18n-placeholder="notebook.editor.titlePlaceholder">
+      <div class="ne-editor" id="neEditor"></div>
+      <div class="ne-meta">
+        <select id="neCategory" class="ne-category" aria-label="category"></select>
+        <input type="text" class="ne-tags" id="neTagInput" placeholder="输入标签，回车添加（可用逗号分隔多个）" data-i18n-placeholder="notebook.editor.tagsPlaceholder">
+      </div>
+      <div class="ne-livemeta">
+        <input type="text" id="neCustomerSel" class="ne-live-sel" list="neCustomerList"
+               autocomplete="off" data-i18n-placeholder="doclib.customerPh">
+        <datalist id="neCustomerList"></datalist>
+        <input type="text" id="neStageSel" class="ne-live-sel" list="neStageList"
+               autocomplete="off" data-i18n-placeholder="doclib.stagePh">
+        <datalist id="neStageList"></datalist>
+        <label class="ne-switch">
+          <input type="checkbox" id="neConfidential">
+          <span class="ne-switch-track"><span class="ne-switch-thumb"></span></span>
+          <span class="ne-switch-label" id="neConfidentialLabel">Confidential</span>
+        </label>
+        <button type="button" class="ne-export-btn" id="neExportBtn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="neExportLabel">Export</span>
+        </button>
+      </div>
+      <div class="ne-attachments" id="neAttachments"></div>
+      <div class="ne-dropzone" id="neDropzone">
+        <span class="ne-dropzone-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        </span>
+        <span class="ne-dropzone-text">
+          <span class="ne-dropzone-title" id="neDropTitle">+ Link Local File</span>
+          <span class="ne-dropzone-sub" id="neDropSub">Zero-copy symlink reference · drop files here</span>
+        </span>
+      </div>
+      <div class="ne-filerefs" id="neFileRefs"></div>
+      <p class="ne-hint" id="neHint" data-i18n="notebook.editor.pasteHint">可直接 Ctrl/Cmd+V 粘贴图片或文件：保留名称与图标，双击即可打开。</p>
+    </div>
+  </div>
+</div>
+
           <div class="calendar-view" id="calendarView">
             <!-- 日历子视图切换 -->
             <div class="calendar-sub-tabs">
@@ -210,6 +567,10 @@
                 <input type="text" id="notebookSearchInput" placeholder="搜索笔记..." data-i18n-placeholder="notebook.search">
                 <button class="search-btn" id="notebookSearchBtn">🔍</button>
               </div>
+              <button type="button" class="notebook-new-btn" id="notebookNewNoteBtn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span data-i18n="doclib.newNote">新建笔记</span>
+              </button>
             </div>
             <div class="notebook-content">
             <div class="notebook-sidebar">
@@ -217,6 +578,12 @@
                 <h4 data-i18n="notebook.sidebar.categories">分类</h4>
                 <div class="category-list" id="categoryList">
                   <!-- 动态渲染，由 renderCategoryList() 控制 -->
+                </div>
+              </div>
+              <div class="sidebar-section">
+                <h4 data-i18n="notebook.sidebar.tags">标签 <span class="tag-count-badge" id="tagCount" style="display:none">0</span></h4>
+                <div class="tag-list" id="tagList">
+                  <!-- 动态渲染，所有已有的标签列表，点击筛选 -->
                 </div>
               </div>
               <div class="sidebar-section">
@@ -236,169 +603,60 @@
                 </label>
                 <span class="batch-count" id="notebookBatchCount" data-i18n="notebook.selected">已选 0 项</span>
                 <div class="batch-actions">
+                  <button class="batch-btn batch-btn-safe" id="batchMoveToSafe" data-i18n-title="vault.moveToSafe">
+                    <span class="batch-btn-icon">🔒</span> <span data-i18n="vault.moveToSafe">移入保险箱</span>
+                  </button>
                   <button class="batch-btn batch-btn-download" id="batchDownloadMD" title="下载为 Markdown 文件">
                     <span class="batch-btn-icon">📥</span> <span data-i18n="notebook.download">下载</span>
                   </button>
-                  <button class="batch-btn batch-btn-adp" id="batchSendToADP" title="发送给 ADP 小助手分析">
-                    <span class="batch-btn-icon">🤖</span> <span data-i18n="notebook.sendToAgent">发给小助手</span>
+                  <button class="batch-btn batch-btn-merge" id="batchMergeNotes" data-i18n-title="notebook.mergeHint" title="将选中的多条记事项合并为一条（至少 2 条）" disabled>
+                    <span class="batch-btn-icon">🔗</span> <span data-i18n="notebook.merge">合并为一个</span>
+                  </button>
+                  <button class="batch-btn batch-btn-adp" id="batchSendToADP" title="复制笔记引用，在 dsh 小助手输入框粘贴（经 MCP 读取）">
+                    <span class="batch-btn-icon">📋</span> <span data-i18n="notebook.sendToAgent">复制给小助手</span>
                   </button>
                   <button class="batch-btn batch-btn-cancel" id="batchCancelSelect" title="取消选择">✕</button>
                 </div>
               </div>
+              <div class="notebook-folders hidden" id="notebookFolders"></div>
               <div class="notebook-list" id="notebookList">
                 <div class="empty-state" data-i18n="notebook.empty">暂无笔记</div>
               </div>
+              <div class="notebook-pagination hidden" id="notebookPagination"></div>
             </div>
             </div><!-- /.notebook-content -->
           </div><!-- /#notebookView -->
           <div class="ai-assistant-view hidden" id="aiAssistantView">
-            <div class="ai-chat-container">
-              <!-- 对话列表侧栏 -->
-              <div class="chat-sidebar" id="chatSidebar">
-                <div class="chat-sidebar-header">
-                  <button class="new-chat-btn" id="newChatBtn" title="新建对话">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span data-i18n="ai.newChat">新对话</span>
-                  </button>
-                  <div class="chat-search-box">
-                    <svg class="chat-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                    <input type="text" id="chatSearchInput" placeholder="搜索对话..." data-i18n-placeholder="ai.searchChat" class="chat-search-input" />
-                    <button class="chat-search-clear hidden" id="chatSearchClear" title="清除">×</button>
-                  </div>
-                </div>
-                <div class="chat-session-list" id="chatSessionList">
-                  <!-- 动态生成 -->
+            <!-- 原生 dsh Web 工作台（v3.6 起替代旧聊天 UI；会话历史/模型选择/工具审批/子代理等全能力由 dsh web 提供） -->
+            <div class="dsh-web-frame" id="dshWebFrame">
+              <webview id="dshWebview" class="dsh-webview" allowpopups></webview>
+
+              <!-- 加载骨架屏 -->
+              <div class="dsh-web-overlay dsh-web-loading" id="dshWebLoading">
+                <div class="dsh-web-spinner"></div>
+                <p class="dsh-web-loading-title" data-i18n="dsh.web.loading">正在启动 AI 工作台…</p>
+                <p class="dsh-web-loading-hint" data-i18n="dsh.web.loadingHint">首次启动需要初始化运行环境，请稍候</p>
+              </div>
+
+              <!-- 失败重试 -->
+              <div class="dsh-web-overlay dsh-web-error hidden" id="dshWebError">
+                <div class="dsh-web-error-icon">⚠️</div>
+                <p class="dsh-web-error-title" data-i18n="dsh.web.errorTitle">AI 工作台启动失败</p>
+                <p class="dsh-web-error-msg" id="dshWebErrorMsg"></p>
+                <div class="dsh-web-error-actions">
+                  <button class="dsh-web-btn primary" id="dshWebRetryBtn" data-i18n="dsh.web.retry">重试</button>
+                  <button class="dsh-web-btn" id="dshWebOpenSettingsBtn" data-i18n="dsh.web.openSettings">打开 dsh 设置</button>
                 </div>
               </div>
-              <!-- 对话主区域 -->
-              <div class="chat-main" id="chatMain">
-                <div class="chat-header" id="chatHeader" style="display:none;">
-                  <span id="chatHeaderTitle">专家团</span>
-                  <button class="group-chat-exit-btn group-chat-terminate-btn" id="terminateGroupChatBtn" style="display:none;">⏹ 终止任务</button>
-                  <button class="group-chat-exit-btn" id="exitGroupChatBtn" style="display:none;">退出群聊</button>
-                </div>
-                <div class="chat-messages" id="chatMessages">
-                  <!-- 功能提示卡片 -->
-                  <div class="feature-cards">
-                    <div class="feature-card active" data-category="task" title="智能任务分析">
-                      <div class="feature-icon">📝</div>
-                      <div class="feature-content">
-                        <h4 data-i18n="ai.feature.task.title">智能任务分析</h4>
-                        <p data-i18n="ai.feature.task.desc">帮你分析和管理待办事项</p>
-                      </div>
-                    </div>
-                    <div class="feature-card" data-category="bidding" title="招投标支持">
-                      <div class="feature-icon">📋</div>
-                      <div class="feature-content">
-                        <h4 data-i18n="ai.feature.bidding.title">招投标支持</h4>
-                        <p data-i18n="ai.feature.bidding.desc">招投标文档智能生成</p>
-                      </div>
-                    </div>
-                    <div class="feature-card" data-category="knowledge" title="知识助手">
-                      <div class="feature-icon">📚</div>
-                      <div class="feature-content">
-                        <h4 data-i18n="ai.feature.knowledge.title">知识助手</h4>
-                        <p data-i18n="ai.feature.knowledge.desc">产品知识与助销资料</p>
-                      </div>
-                    </div>
-                  </div>
-                  
-                  <!-- 快捷问题胶囊 -->
-                  <div class="quick-questions">
-                    <p class="quick-title" data-i18n="ai.quickTitle">💡 快捷问题</p>
-                    <div class="quick-capsules" id="quickCapsules">
-                      <!-- 智能任务分析 -->
-                      <button class="quick-capsule agent-priority" data-question="今天该做什么？帮我排个优先级" data-category="task" data-i18n="ai.quick.schedule">🎯 今日排程</button>
-                      <button class="quick-capsule agent-report" data-question="生成今天的工作日报" data-category="task" data-i18n="ai.quick.dailyReport">📊 生成日报</button>
-                      <button class="quick-capsule agent-knowledge" data-question="帮我整理一下最近的笔记" data-category="task" data-i18n="ai.quick.organizeNotes">📚 整理笔记</button>
-                      <button class="quick-capsule agent-memory" data-question="帮我整理一下记忆，看看哪些需要保留" data-category="task" data-i18n="ai.quick.organizeMemory">🧠 整理记忆</button>
-                      <button class="quick-capsule agent-priority" data-question="最紧急的事项是什么？" data-category="task" data-i18n="ai.quick.urgent">🔥 紧急事项</button>
-                      <button class="quick-capsule agent-report" data-question="给我一些时间管理建议" data-category="task" data-i18n="ai.quick.timeAdvice">⏰ 时间建议</button>
-                    </div>
-                  </div>
-                  
-                  <div class="message assistant">
-                    <div class="message-avatar"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="aBgH" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4F8EF7"/><stop offset="1" stop-color="#6C63FF"/></linearGradient></defs><rect width="40" height="40" rx="14" fill="url(#aBgH)"/><text x="20" y="26" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="20" font-weight="700" fill="white">M</text></svg></div>
-                    <div class="message-content">
-                      <p data-i18n="ai.welcome">你好！我是你的AI助手。有什么我可以帮助你的吗？</p>
-                    </div>
-                  </div>
-                </div>
-                <!-- 滚动快捷按钮 -->
-                <button class="chat-scroll-btn chat-scroll-top" id="chatScrollTopBtn" title="回到顶部" style="display:none;">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-                </button>
-                <button class="chat-scroll-btn chat-scroll-bottom" id="chatScrollBottomBtn" title="滚动到底部" style="display:none;">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
-                </button>
-                <div class="chat-attachments" id="chatAttachments"></div>
-                <div class="chat-input-area">
-                  <input type="file" id="chatFileInput" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.docx,.xlsx,.pptx,.zip,.rar,.txt,.md,.csv" style="display:none">
-                  <!-- M-Agent 工作目录指示器（仅 M-Agent 模式显示） -->
-                  <div class="cc-workdir-bar hidden" id="ccWorkdirBar">
-                    <span class="cc-workdir-label">📂 工作目录:</span>
-                    <span class="cc-workdir-path" id="ccWorkdirPath" title="">默认</span>
-                    <button class="cc-workdir-change-btn" id="ccWorkdirChangeBtn" title="切换工作目录">🔄 切换</button>
-                    <button class="cc-workdir-reset-btn" id="ccWorkdirResetBtn" title="重置为默认">↩ 默认</button>
-                    <span class="cc-skill-label">🧩 Skill:</span>
-                    <select class="cc-skill-select" id="ccSkillSelect" title="选择要启用的 Skill（仅显示已安装）">
-                      <option value="">不使用 Skill</option>
-                    </select>
-                    <button class="cc-skill-manage-btn" id="ccSkillManageBtn" title="管理 Skill（上传/安装）">⚙️</button>
-                    <span class="cc-connector-label">🔌 连接器:</span>
-                    <div class="cc-connector-dropdown" id="ccConnectorDropdown">
-                      <button class="cc-connector-trigger" id="ccConnectorTrigger" title="选择 MCP 连接器">
-                        <span id="ccConnectorLabel">无</span>
-                        <span class="cc-connector-arrow">▾</span>
-                      </button>
-                      <div class="cc-connector-menu hidden" id="ccConnectorMenu">
-                        <div class="cc-connector-list" id="ccConnectorList">
-                          <div class="cc-connector-empty-hint">暂无连接器，请到资产→连接器添加</div>
-                        </div>
-                      </div>
-                    </div>
-                    <button class="cc-connector-manage-btn" id="ccConnectorManageBtn" title="管理连接器">⚙️</button>
-                    <span class="cc-provider-label">🔌 供应商:</span>
-                    <select class="cc-provider-select" id="ccProviderSelect" title="选择 AI 供应商（火山引擎/DeepSeek/腾讯云/OpenRouter）">
-                      <option value="">默认</option>
-                    </select>
-                    <span class="cc-openrouter-label">🌐 模型:</span>
-                    <select class="cc-openrouter-select" id="ccOpenRouterSelect" title="选择 OpenRouter 模型（留空使用默认 Coding Plan 配置）">
-                      <option value="">默认</option>
-                    </select>
-                    <button class="cc-openrouter-refresh-btn" id="ccOpenRouterRefreshBtn" title="刷新模型列表">🔄</button>
-                    <button class="cc-restart-btn" id="ccRestartBtn" title="重启 M-Agent 会话（安装 skill 后需重启生效）">🔁 重启</button>
-                  </div>
-                  <div class="input-wrapper">
-                    <button class="file-upload-btn" id="chatFileUploadBtn" title="上传文件">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
-                      </svg>
-                    </button>
-                    <textarea id="aiChatInput" placeholder="输入你的问题... (Enter 发送, Shift+Enter 换行)" data-i18n-placeholder="ai.inputPlaceholder" autocomplete="off" rows="2"></textarea>
-                    <button class="chat-voice-btn" id="chatVoiceBtn" title="语音输入">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-                        <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-                        <line x1="12" y1="19" x2="12" y2="23"/>
-                        <line x1="8" y1="23" x2="16" y2="23"/>
-                      </svg>
-                    </button>
-                    <button class="parallel-toggle-btn" id="parallelToggleBtn" title="切换并行模式：同时调用多个 AI">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M3 12h4l3-9 4 18 3-9h4"/>
-                      </svg>
-                    </button>
-                    <button class="stop-btn hidden" id="stopAIMessageBtn" title="停止生成">
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-                    </button>
-                    <button class="send-btn" id="sendAIMessageBtn">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <line x1="22" y1="2" x2="11" y2="13"></line>
-                        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-                      </svg>
-                    </button>
-                  </div>
+
+              <!-- 未配置 Key 引导（可跳过：dsh web 内部也可自行配置） -->
+              <div class="dsh-web-overlay dsh-web-nokey hidden" id="dshWebNoKey">
+                <div class="dsh-web-nokey-icon">🔑</div>
+                <p class="dsh-web-nokey-title" data-i18n="dsh.web.noKeyTitle">尚未配置 API Key</p>
+                <p class="dsh-web-nokey-desc" data-i18n="dsh.web.noKeyDesc">配置后即可使用完整 AI 工作台：会话历史、模型选择、工具审批、子代理等</p>
+                <div class="dsh-web-error-actions">
+                  <button class="dsh-web-btn primary" id="dshWebNoKeySettingsBtn" data-i18n="dsh.web.goSettings">前往配置</button>
+                  <button class="dsh-web-btn" id="dshWebNoKeySkipBtn" data-i18n="dsh.web.skip">稍后自行配置</button>
                 </div>
               </div>
             </div>
@@ -657,6 +915,8 @@
               <button class="doc-cat-tab" data-type="cloud" data-i18n="documents.cloud">☁️ 云端资料</button>
               <button class="doc-cat-tab" data-type="local" data-i18n="documents.local">💻 本地</button>
               <button class="doc-cat-tab" data-type="artifacts" data-i18n="documents.artifacts">🤖 Agent 产物</button>
+              <button class="doc-cat-tab" data-type="feishu">📘 飞书云文档</button>
+              <button class="doc-cat-tab" data-type="doubao">🫘 豆包输出物</button>
               <button class="doc-cat-tab" data-type="skill">🧩 Skill</button>
               <button class="doc-cat-tab" data-type="connector">🔌 连接器</button>
               <button class="doc-cat-tab send-to-ai-toggle" id="sendToAIToggle" title="多选文件发送给 AI 助手">🤖 发给 AI</button>
@@ -830,6 +1090,66 @@
                     <div class="empty-icon">🔌</div>
                     <p>暂无连接器</p>
                     <span class="empty-hint">添加 MCP Server 连接器，扩展 AI 的工具能力</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 飞书云文档区域 -->
+              <div class="connector-container hidden" id="feishuDocsContainer">
+                <div class="connector-toolbar">
+                  <button class="btn primary" id="feishuSyncBtn">🔄 同步飞书文档</button>
+                  <span class="connector-hint" id="feishuSyncHint">通过 lark-cli 拉取全部飞书云文档（Doc/Sheet/Wiki 等）</span>
+                </div>
+                <!-- 授权引导横幅 -->
+                <div class="skillhub-guide" id="feishuAuthGuide" style="display:none;">
+                  <div class="skillhub-guide-icon">📘</div>
+                  <h3>需要飞书授权</h3>
+                  <p>同步云文档需要授权 lark-cli 访问飞书文档搜索权限（search:docs:read）。</p>
+                  <p id="feishuAuthUrl" style="word-break: break-all; color: var(--primary-color, #007AFF); font-size: 12px; margin: 8px 0;"></p>
+                  <div style="display: flex; gap: 8px; justify-content: center;">
+                    <button class="btn primary" id="feishuAuthStartBtn">🔗 发起授权</button>
+                    <button class="btn" id="feishuAuthFinishBtn" style="display:none;">✅ 我已完成授权</button>
+                  </div>
+                  <span class="skillhub-guide-hint" id="feishuAuthHint">点击发起授权后会给出链接，在浏览器完成确认后回到这里</span>
+                </div>
+                <div class="connector-body" id="feishuDocsBody">
+                  <div class="connector-grid" id="feishuDocsGrid"></div>
+                  <div class="connector-grid-footer" id="feishuDocsFooter" style="display: none; justify-content: space-between; align-items: center; padding: 12px 0; font-size: 12px; color: var(--text-secondary);">
+                    <span id="feishuDocsCount"></span>
+                    <button class="btn small" id="feishuLoadMoreBtn" style="display: none;">加载更多</button>
+                  </div>
+                  <div class="connector-empty" id="feishuDocsEmpty">
+                    <div class="empty-icon">📘</div>
+                    <p>暂无飞书云文档</p>
+                    <span class="empty-hint">点击「同步飞书文档」拉取飞书云文档</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 豆包输出物区域 -->
+              <div class="connector-container hidden" id="doubaoOutputsContainer">
+                <div class="connector-toolbar" style="flex-wrap: wrap; gap: 6px;">
+                  <button class="btn primary" type="button" id="doubaoScanBtn">🔄 扫描豆包输出物</button>
+                  <div style="display: flex; align-items: center; gap: 4px; margin-left: 8px;">
+                    <span style="font-size: 11px; color: var(--text-secondary); white-space: nowrap;">📂 目录:</span>
+                    <input type="text" id="doubaoDirInput" placeholder="~/Doubao/chats" 
+                      style="width: 260px; padding: 4px 8px; font-size: 12px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary);">
+                    <button class="btn" type="button" id="doubaoDirSetBtn" style="padding: 4px 10px; font-size: 11px;" title="应用目录">✓</button>
+                    <button class="btn" type="button" id="doubaoDirBrowseBtn" style="padding: 4px 10px; font-size: 11px;" title="浏览选择目录">📁</button>
+                    <button class="btn" type="button" id="doubaoDirResetBtn" style="padding: 4px 10px; font-size: 11px;" title="重置为默认目录">↩</button>
+                  </div>
+                  <span class="connector-hint">扫描会话产物（PPT/HTML/文档等），按会话归组</span>
+                </div>
+                <div class="connector-body" id="doubaoOutputsBody">
+                  <div class="connector-grid" id="doubaoOutputsGrid"></div>
+                  <div class="connector-grid-footer" id="doubaoOutputsFooter" style="display: none; justify-content: space-between; align-items: center; padding: 12px 0; font-size: 12px; color: var(--text-secondary);">
+                    <span id="doubaoOutputsCount"></span>
+                    <button class="btn small" id="doubaoLoadMoreBtn" style="display: none;">加载更多</button>
+                  </div>
+                  <div class="connector-empty" id="doubaoOutputsEmpty">
+                    <div class="empty-icon">🫘</div>
+                    <p>暂无豆包输出物</p>
+                    <span class="empty-hint">点击「扫描豆包输出物」索引豆包桌面端会话产物</span>
                   </div>
                 </div>
               </div>
@@ -1045,175 +1365,6 @@
     </div>
   </div>
 
-  <div class="modal hidden" id="taskModal">
-    <div class="modal-overlay"></div>
-    <div class="modal-content">
-      <div class="modal-header">
-        <h3 id="modalTitle" data-i18n="task.newTaskTitle">新建任务</h3>
-        <button class="modal-close" id="closeModal">×</button>
-      </div>
-      <div class="modal-body">
-        <!-- AI分析输入框 -->
-        <div class="form-group">
-          <label>📝 AI智能分析（输入任务描述，AI自动创建待办）</label>
-          <div id="aiTaskInputEditor"></div>
-          <!-- 录音指示器 -->
-          <div class="voice-recording-indicator hidden" id="modalVoiceIndicator">
-            <span class="rec-dot"></span>
-            <span class="rec-text" id="modalVoiceStatus">正在连接语音识别服务...</span>
-            <span class="rec-timer" id="modalVoiceTimer">00:00</span>
-            <button class="rec-stop-btn" id="modalVoiceStopBtn">停止</button>
-          </div>
-          <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
-            <button class="btn primary small" id="aiAnalyzeBtn">🤖 AI分析待办</button>
-            <button class="modal-voice-btn" id="aiVoiceInputBtn" title="语音输入">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
-                <path d="M19 10v1a7 7 0 0 1-14 0v-1"/>
-                <line x1="12" y1="18" x2="12" y2="22"/>
-              </svg>
-              语音输入
-            </button>
-            <button class="btn secondary small" id="aiSaveToNoteBtn">📝 保存到记事本</button>
-            <button class="btn secondary small" id="aiExtractMemoryBtn">🧠 提炼到记忆</button>
-            <button class="btn secondary small" id="aiSaveAsQuestionBtn">❓ 记录问题</button>
-          </div>
-        </div>
-        
-        <!-- AI分析结果 -->
-        <div class="ai-analysis-result hidden" id="aiAnalysisResult">
-          <div class="analysis-header">
-            <span class="analysis-title">AI分析结果</span>
-            <span class="confidence-badge" id="analysisConfidence">置信度: 0%</span>
-          </div>
-          <div class="analysis-content" id="analysisContent"></div>
-        </div>
-        
-        <div class="form-group">
-          <label for="taskTitle">任务标题</label>
-          <input type="text" id="taskTitle" placeholder="输入任务标题">
-        </div>
-        <div class="form-group">
-          <label for="taskDesc">任务描述</label>
-          <textarea id="taskDesc" placeholder="输入任务描述（可选）"></textarea>
-        </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="taskDue">截止时间</label>
-            <input type="datetime-local" id="taskDue">
-          </div>
-          <div class="form-group">
-            <label for="taskDuration">预估时长（分钟）</label>
-            <input type="number" id="taskDuration" value="60" min="5" max="480">
-          </div>
-        </div>
-        
-        <!-- 番茄钟设置 -->
-        <div class="form-group">
-          <label for="taskPomodoros">🍅 番茄钟数量</label>
-          <div class="pomodoro-selector">
-            <button class="pomodoro-btn" data-pomodoros="1">1</button>
-            <button class="pomodoro-btn" data-pomodoros="2">2</button>
-            <button class="pomodoro-btn" data-pomodoros="3">3</button>
-            <button class="pomodoro-btn" data-pomodoros="4">4</button>
-            <button class="pomodoro-btn active" data-pomodoros="auto">智能分配</button>
-          </div>
-          <input type="hidden" id="taskPomodoros" value="auto">
-          <div class="pomodoro-hint" id="pomodoroHint" style="margin-top: 8px; font-size: 12px; color: var(--text-secondary);">
-            智能分配：根据任务时长自动计算番茄钟数量（每个番茄25分钟）
-          </div>
-        </div>
-        
-        <div class="form-group">
-          <label for="taskPriority">优先级</label>
-          <select id="taskPriority">
-            <option value="low">低</option>
-            <option value="medium" selected>中</option>
-            <option value="high">高</option>
-          </select>
-        </div>
-        
-        <!-- 周期性重复设置 -->
-        <div class="form-group">
-          <label for="taskRecurrence">🔁 重复</label>
-          <select id="taskRecurrence">
-            <option value="none">不重复</option>
-            <option value="daily">每天</option>
-            <option value="weekdays">工作日（周一至周五）</option>
-            <option value="weekly">每周</option>
-            <option value="biweekly">隔周</option>
-            <option value="monthly">每月</option>
-            <option value="custom">自定义间隔</option>
-          </select>
-        </div>
-        <div class="form-row hidden" id="recurrenceCustomRow">
-          <div class="form-group">
-            <label for="recurrenceInterval">间隔</label>
-            <input type="number" id="recurrenceInterval" value="2" min="1" max="365">
-          </div>
-          <div class="form-group">
-            <label for="recurrenceUnit">单位</label>
-            <select id="recurrenceUnit">
-              <option value="day">天</option>
-              <option value="week">周</option>
-              <option value="month">月</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-group hidden" id="recurrenceWeeklyDaysRow">
-          <label>重复日</label>
-          <div class="weekdays-selector">
-            <button type="button" class="weekday-btn" data-day="1">一</button>
-            <button type="button" class="weekday-btn" data-day="2">二</button>
-            <button type="button" class="weekday-btn" data-day="3">三</button>
-            <button type="button" class="weekday-btn" data-day="4">四</button>
-            <button type="button" class="weekday-btn" data-day="5">五</button>
-            <button type="button" class="weekday-btn" data-day="6">六</button>
-            <button type="button" class="weekday-btn" data-day="0">日</button>
-          </div>
-        </div>
-        <div class="form-group hidden" id="recurrenceEndDateRow">
-          <label for="recurrenceEndDate">重复截止日期</label>
-          <input type="date" id="recurrenceEndDate">
-        </div>
-        
-        <div class="form-group">
-          <label for="taskType">任务类型</label>
-          <select id="taskType">
-            <option value="manual">手动待办</option>
-            <option value="ai_scheduled">🤖 AI 小助手（到时自动提交给 AI 执行）</option>
-          </select>
-        </div>
-
-        <div class="form-group hidden" id="aiExpertGroup">
-          <label for="taskExpert">指定 AI 专家</label>
-          <select id="taskExpert">
-            <option value="">默认助手</option>
-          </select>
-          <div style="margin-top:6px;font-size:11px;color:var(--text-tertiary);">
-            任务到期时，任务内容将自动作为 prompt 提交给选定的 AI 专家
-          </div>
-        </div>
-        
-        <div class="form-group">
-          <label class="checkbox-label">
-            <input type="checkbox" id="isAllDay" value="true">
-            <span>全天任务</span>
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="syncCalendar" checked>
-            <span>同步到系统日历</span>
-          </label>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn secondary" id="cancelTask">取消</button>
-        <button class="btn primary" id="saveTask">保存</button>
-      </div>
-    </div>
-
-  </div>
-
   <!-- 语音输入浮层 -->
   <div class="voice-overlay hidden" id="voiceOverlay">
     <div class="voice-overlay-content">
@@ -1273,6 +1424,113 @@
         <button class="modal-close" id="closeLoginBtn">×</button>
       </div>
       <div class="modal-body">
+        <!-- 登录方式切换（仅当本地登录功能开启时由脚本显示） -->
+        <div class="login-mode-tabs hidden" id="loginModeTabs">
+          <button type="button" class="login-mode-btn active" data-mode="org" id="modeTabOrg" data-i18n="login.modeOrg">组织账号</button>
+          <button type="button" class="login-mode-btn" data-mode="local" id="modeTabLocal" data-i18n="login.modeLocal">本地登录</button>
+        </div>
+
+        <!-- 本地登录 -->
+        <div id="localLoginSection" class="hidden">
+          <div class="org-login-card">
+            <div class="org-login-icon">🏠</div>
+            <h4 data-i18n="login.localLoginTitle">本地登录</h4>
+            <p style="color: var(--text-secondary); margin: 8px 0 16px;" data-i18n="login.localLoginHint">使用本机账号登录，无需联网</p>
+            <div class="form-group">
+              <label for="localLoginUser" data-i18n="login.username">账号</label>
+              <input type="text" id="localLoginUser" placeholder="用户名 / 手机号" data-i18n-placeholder="login.localLoginUserPh" maxlength="20">
+            </div>
+            <div class="form-group">
+              <label for="localLoginPass" data-i18n="login.password">密码</label>
+              <input type="password" id="localLoginPass" placeholder="输入密码" data-i18n-placeholder="login.passwordPh">
+            </div>
+            <div class="login-remember-row">
+              <label class="login-remember-label">
+                <input type="checkbox" id="localLoginRemember" checked>
+                <span data-i18n="login.remember">记住登录状态</span>
+              </label>
+            </div>
+            <div id="localLoginError" class="login-error hidden"></div>
+            <button class="btn-primary org-login-btn" id="localLoginBtn" data-i18n="login.submit">登 录</button>
+            <div class="login-register-link">
+              <span data-i18n="login.noLocalAccount">还没有本地账号？</span><a href="javascript:void(0)" id="localGoRegister" data-i18n="login.registerLocalLink">注册本地账号</a>
+              <span style="margin: 0 6px; color: var(--text-tertiary);">·</span><a href="javascript:void(0)" id="localGoReset" data-i18n="login.forgotPassword">忘记密码</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本地注册（无手机号 / 无短信码） -->
+        <div id="localRegisterSection" class="hidden">
+          <div class="org-login-card">
+            <div class="org-login-icon">✨</div>
+            <h4 data-i18n="login.localRegisterTitle">注册本地账号</h4>
+            <p style="color: var(--text-secondary); margin: 8px 0 16px;" data-i18n="login.localRegisterHint">仅需用户名和密码，注册即登录</p>
+            <div class="form-group">
+              <label for="localRegUser" data-i18n="login.regUsername">用户名 <span class="required-mark">*</span></label>
+              <input type="text" id="localRegUser" placeholder="2-20位，字母/数字/下划线/中划线" data-i18n-placeholder="login.regUsernamePh" maxlength="20">
+            </div>
+            <div class="form-group">
+              <label for="localRegPass" data-i18n="login.regPassword">密码 <span class="required-mark">*</span></label>
+              <input type="password" id="localRegPass" placeholder="至少6位" data-i18n-placeholder="login.regPasswordPh" maxlength="50">
+            </div>
+            <div class="form-group">
+              <label for="localRegPassConfirm" data-i18n="login.regPasswordConfirm">确认密码 <span class="required-mark">*</span></label>
+              <input type="password" id="localRegPassConfirm" placeholder="再次输入密码" data-i18n-placeholder="login.regPasswordConfirmPh" maxlength="50">
+            </div>
+            <div class="form-group">
+              <label for="localRegDisplayName" data-i18n="login.regDisplayName">显示名（可选）</label>
+              <input type="text" id="localRegDisplayName" placeholder="留空则显示用户名" data-i18n-placeholder="login.regDisplayNamePh" maxlength="30">
+            </div>
+            <div class="form-group">
+              <label for="localRegEmail" data-i18n="login.regEmail">邮箱（可选）</label>
+              <input type="email" id="localRegEmail" placeholder="选填" data-i18n-placeholder="login.regEmailPh" maxlength="60">
+            </div>
+            <div class="form-group">
+              <label for="localRegMobile" data-i18n="login.regMobileOptional">手机号（可选）</label>
+              <input type="tel" id="localRegMobile" placeholder="绑定后可用手机号登录 / 找回密码" data-i18n-placeholder="login.regMobileOptionalPh" maxlength="11">
+            </div>
+            <div id="localRegisterError" class="login-error hidden"></div>
+            <button class="btn-primary org-login-btn" id="localRegSubmitBtn" data-i18n="login.registerBtn">注 册</button>
+            <div class="login-register-link">
+              <span data-i18n="login.hasAccount">已有账号？</span><a href="javascript:void(0)" id="localBackToLogin" data-i18n="login.backToLogin">返回登录</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本地找回密码（手机号 + 自动生成的模拟验证码 + 新密码） -->
+        <div id="localResetSection" class="hidden">
+          <div class="org-login-card">
+            <div class="org-login-icon">🔑</div>
+            <h4 data-i18n="login.resetTitle">重置密码</h4>
+            <p style="color: var(--text-secondary); margin: 8px 0 16px;" data-i18n="login.resetHint">输入手机号，验证码会自动生成并填入，再设置新密码即可</p>
+            <div class="form-group">
+              <label for="resetMobile" data-i18n="login.regMobile">手机号</label>
+              <div class="sms-code-row">
+                <input type="tel" id="resetMobile" placeholder="11位手机号" data-i18n-placeholder="login.regMobilePh" maxlength="11">
+                <button class="sms-send-btn" id="resetSendCodeBtn" data-i18n="login.sendCode">获取验证码</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="resetCode" data-i18n="login.regSmsCode">验证码</label>
+              <input type="text" id="resetCode" placeholder="6位数字验证码" data-i18n-placeholder="login.regSmsCodePh" maxlength="6" inputmode="numeric" pattern="[0-9]*">
+              <div id="resetCodeHint" class="dev-code-hint hidden"></div>
+            </div>
+            <div class="form-group">
+              <label for="resetPass" data-i18n="login.newPassword">新密码</label>
+              <input type="password" id="resetPass" placeholder="至少6位" data-i18n-placeholder="login.regPasswordPh" maxlength="50">
+            </div>
+            <div class="form-group">
+              <label for="resetPassConfirm" data-i18n="login.resetPasswordConfirm">确认新密码</label>
+              <input type="password" id="resetPassConfirm" placeholder="再次输入新密码" data-i18n-placeholder="login.resetPasswordConfirmPh" maxlength="50">
+            </div>
+            <div id="resetError" class="login-error hidden"></div>
+            <button class="btn-primary org-login-btn" id="resetSubmitBtn" data-i18n="login.resetSubmit">重置并登录</button>
+            <div class="login-register-link">
+              <a href="javascript:void(0)" id="resetBackToLogin" data-i18n="login.backToLogin">返回登录</a>
+            </div>
+          </div>
+        </div>
+
         <!-- 未登录状态 -->
         <div id="orgLoginSection">
           <div class="org-login-card">
@@ -1301,6 +1559,7 @@
             <button class="btn-primary org-login-btn" id="orgLoginBtn" data-i18n="login.submit" onclick="App.handleOrgLogin()">登 录</button>
             <div class="login-register-link">
               <span data-i18n="login.noAccount">还没有账号？</span><a href="javascript:void(0)" onclick="App.showRegisterForm()" data-i18n="login.registerLink">注册新账号</a>
+              <span style="margin: 0 6px; color: var(--text-tertiary);">·</span><a href="javascript:void(0)" id="orgGoReset" data-i18n="login.forgotPassword">忘记密码</a>
             </div>
           </div>
 
@@ -1543,6 +1802,7 @@
           <button class="settings-tab" data-tab="backup" data-i18n="settings.tab.backup">备份</button>
           <button class="settings-tab" data-tab="vector">向量库</button>
           <button class="settings-tab" data-tab="clipboard">剪贴板</button>
+          <button class="settings-tab" data-tab="vault" data-i18n="nav.vault">保险库</button>
           <button class="settings-tab" data-tab="about" data-i18n="settings.tab.about">关于</button>
         </div>
         
@@ -1609,6 +1869,7 @@
             <span id="currentKeyType">当前使用: 内置密钥</span>
             <span id="currentDailyLimit">每日限制: 10次</span>
           </div>
+          <button class="btn secondary" id="resetAPIConfigBtn" style="margin-top: 10px;" data-i18n="settings.llmReset">↩️ 恢复内置默认配置</button>
         </div>
         
         <!-- ADP配置 -->
@@ -2132,24 +2393,38 @@
           </small>
 
           <div class="form-group">
-            <label for="dshApiKey">DeepSeek API Key</label>
-            <input type="password" id="dshApiKey" placeholder="sk-xxxxxxxx">
+            <label for="dshApiKey">API Key</label>
+            <input type="password" id="dshApiKey" placeholder="Ark Key / sk-xxxxxxxx">
             <small style="color: var(--text-secondary); margin-top: 4px; display: block;">
-              从 <a href="https://platform.deepseek.com/api_keys" target="_blank" style="color: var(--primary-color);">platform.deepseek.com</a> 获取。保存后不回显。
+              火山方舟 AgentPlan：从 <a href="https://console.volcengine.com/ark" target="_blank" style="color: var(--primary-color);">火山方舟控制台</a> 获取 Ark API Key；DeepSeek 官方：从 <a href="https://platform.deepseek.com/api_keys" target="_blank" style="color: var(--primary-color);">platform.deepseek.com</a> 获取。保存后不回显。
             </small>
           </div>
 
           <div class="form-row">
             <div class="form-group">
               <label for="dshModel">模型名称</label>
-              <input type="text" id="dshModel" placeholder="deepseek-v4-flash">
+              <input type="text" id="dshModel" placeholder="doubao-seed-2.1-turbo">
             </div>
             <div class="form-group">
               <label for="dshProvider">Provider</label>
               <select id="dshProvider">
+                <option value="volcano-ark">火山方舟 AgentPlan</option>
+                <option value="volcano-direct">火山直连（Ark 标准端点 /api/v3）</option>
                 <option value="deepseek-official">deepseek-official（官方 API）</option>
+                <option value="gemini-gateway">Gemini 网关（OpenAI 兼容 /v1）</option>
               </select>
             </div>
+          </div>
+
+          <div class="form-group" style="margin-top: 12px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+              <input type="checkbox" id="dshSearchHarness" checked>
+              <span>豆包搜索 Harness（火山 AgentPlan 联网搜索，每月 500 次免费额度）</span>
+            </label>
+            <small style="color: var(--text-secondary); margin-top: 4px; display: block;">
+              开启后 DSH 智能体获得联网搜索工具（mcp__byted-search__web_search），回答时效性问题自动检索。
+              仅火山方舟 Provider 下生效，使用当前 Ark Key。<span id="dshSearchUsage"></span>
+            </small>
           </div>
 
           <div class="form-group" style="margin-top: 16px;">
@@ -2168,6 +2443,40 @@
 
           <div class="config-status" id="dshStatus">
             <span id="dshConfigStatus">配置状态: 未检测</span>
+          </div>
+
+          <!-- dsh 运行时版本与一键升级（内置副本随应用分发、可离线使用；升级安装至用户数据目录，可一键回退） -->
+          <div class="dsh-runtime-box" id="dshRuntimeBox">
+            <div class="dsh-runtime-head">
+              <span class="dsh-runtime-title" data-i18n="dsh.runtime.title">运行时版本</span>
+              <span class="dsh-runtime-badge" id="dshActiveSource">—</span>
+            </div>
+            <div class="dsh-runtime-rows">
+              <div class="dsh-runtime-row"><span data-i18n="dsh.runtime.builtin">内置版本</span><b id="dshBuiltinVersion">—</b></div>
+              <div class="dsh-runtime-row"><span data-i18n="dsh.runtime.active">当前版本</span><b id="dshActiveVersion">—</b></div>
+              <div class="dsh-runtime-row" id="dshPreviousVersionRow"><span data-i18n="dsh.runtime.previous">上一版本（可还原）</span><b id="dshPreviousVersion">—</b></div>
+              <div class="dsh-runtime-row"><span data-i18n="dsh.runtime.latest">最新版本</span><b id="dshLatestVersion">—</b></div>
+            </div>
+            <div class="form-row" style="margin-top: 10px;">
+              <select id="dshRegistrySelect" style="flex: 1;">
+                <option value="https://registry.npmmirror.com" data-i18n="dsh.runtime.mirror">npmmirror 国内镜像（推荐）</option>
+                <option value="https://registry.npmjs.org" data-i18n="dsh.runtime.official">npm 官方源</option>
+              </select>
+              <button class="btn secondary" id="dshCheckUpdateBtn" style="white-space: nowrap;" data-i18n="dsh.runtime.checkUpdate">检查更新</button>
+            </div>
+            <label class="dsh-auto-upgrade" style="display:flex;align-items:flex-start;gap:8px;margin:12px 0 4px;font-size:13px;color:var(--text-secondary);cursor:pointer;line-height:1.5;">
+              <input type="checkbox" id="dshAutoUpgrade" checked style="margin-top:2px;">
+              <span data-i18n="dsh.runtime.autoUpgrade">自动升级 dsh（每日巡检镜像源，发现新版本在工作台空闲时自动安装，默认开启）</span>
+            </label>
+            <div class="dsh-upgrade-actions">
+              <button class="btn primary" id="dshUpgradeBtn" data-i18n="dsh.runtime.upgrade">一键升级</button>
+              <button class="btn secondary" id="dshRestoreBuiltinBtn" data-i18n="dsh.runtime.restorePrevious">还原最近版本</button>
+            </div>
+            <div class="dsh-upgrade-progress hidden" id="dshUpgradeProgress">
+              <div class="dsh-upgrade-bar"><div class="dsh-upgrade-bar-fill" id="dshUpgradeBarFill"></div></div>
+              <p class="dsh-upgrade-log" id="dshUpgradeLog"></p>
+            </div>
+            <small class="dsh-runtime-hint" data-i18n="dsh.runtime.hint">内置版本零网络可用；升级安装到用户数据目录，不改动应用本体，失败或异常可随时恢复内置版本。</small>
           </div>
         </div>
 
@@ -2443,6 +2752,67 @@
               </div>
             </div>
             <div class="appearance-section">
+              <h4>🐱 桌面宠物</h4>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" data-i18n="settings.pet.enable">显示桌面宠物</span>
+                  <span class="appearance-option-desc" data-i18n="settings.pet.enableDesc">常驻屏幕边缘，双击快速记事；隐藏后可随时在此或顶部菜单栏托盘重新调出</span>
+                </div>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="petEnabledToggle" checked>
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" id="petAvatarTitle">桌宠形象</span>
+                  <span class="appearance-option-desc" id="petAvatarDesc">选择桌面上的陪伴形象，默认「豆姐」，切换后立即生效</span>
+                </div>
+                <select id="petAvatarSelect" class="pet-avatar-select">
+                  <option value="doujie">豆姐</option>
+                  <option value="xiaoyi">小忆</option>
+                </select>
+              </div>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" id="petNameTitle">桌宠名称</span>
+                  <span class="appearance-option-desc" id="petNameDesc">显示在托盘、右键菜单与系统通知中</span>
+                </div>
+                <input type="text" id="petNameInput" class="pet-name-input" maxlength="12" placeholder="豆姐">
+              </div>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" id="petScaleTitle">桌宠大小</span>
+                  <span class="appearance-option-desc" id="petScaleDesc">60% ~ 160%，调整后立即生效</span>
+                </div>
+                <div class="appearance-control">
+                  <input type="range" id="petScaleRange" class="pet-scale-range" min="0.6" max="1.6" step="0.1" value="1">
+                  <span class="pet-scale-value" id="petScaleValue">100%</span>
+                </div>
+              </div>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" id="petLookTitle">眼神跟随</span>
+                  <span class="appearance-option-desc" id="petLookDesc">鼠标靠近时桌宠会看向你，离开后回到正视</span>
+                </div>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="petLookToggle" checked>
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <div class="appearance-option">
+                <div class="appearance-option-info">
+                  <span class="appearance-option-title" id="petPosTitle">初始位置</span>
+                  <span class="appearance-option-desc" id="petPosDesc">拖动桌宠到想要的位置后，点击「使用当前位置」保存</span>
+                  <span class="pet-pos-text" id="petPosText"></span>
+                </div>
+                <div class="appearance-control">
+                  <button class="pet-btn" id="petSetInitialPos">使用当前位置</button>
+                  <button class="pet-btn" id="petResetPos">恢复默认</button>
+                </div>
+              </div>
+            </div>
+            <div class="appearance-section">
               <h4 data-i18n="settings.appearance.startupPage">🚀 启动页</h4>
               <p class="appearance-desc" data-i18n="settings.appearance.startupPageDesc">打开 Memora 时默认进入的页面</p>
               <div class="startup-page-selector">
@@ -2456,10 +2826,10 @@
               <div id="startupAiModeRow" class="startup-ai-mode-row" style="display: none; margin-top: 12px;">
                 <span class="appearance-option-title" style="margin-right: 12px;" data-i18n="settings.appearance.startupAiMode">AI 助手默认模式</span>
                 <div class="ai-mode-toggle-mini">
-                  <button class="ai-mode-btn-mini active" data-mode="cc">M-Agent</button>
+                  <button class="ai-mode-btn-mini" data-mode="cc">M-Agent</button>
                   <button class="ai-mode-btn-mini" data-mode="agent">Agent</button>
                   <button class="ai-mode-btn-mini" data-mode="llm">LLM</button>
-                  <button class="ai-mode-btn-mini" data-mode="dsh">DSH</button>
+                  <button class="ai-mode-btn-mini active" data-mode="dsh">DSH</button>
                 </div>
               </div>
             </div>
@@ -2732,6 +3102,17 @@
                 <input type="checkbox" id="reminderInApp" checked>
               </label>
             </div>
+
+            <div class="reminder-setting-group">
+              <h5>🗓️ 系统日历同步</h5>
+              <label class="setting-toggle-row">
+                <div>
+                  <span class="setting-label">同步待办到系统日历</span>
+                  <span class="setting-desc">关闭时待办仅保存在 Memora 内；开启后新建待办会同时写入 macOS“日历”App 的「TaskFlow」日历（默认关闭，需授权自动化控制“日历”）</span>
+                </div>
+                <input type="checkbox" id="syncSystemCalendar">
+              </label>
+            </div>
           </div>
         </div>
 
@@ -2864,25 +3245,25 @@
             <!-- 火山引擎配置 -->
             <div id="asrVolcanoConfig" class="asr-provider-config">
               <div class="form-group">
-                <label for="asrVolcanoAppId">应用 ID (AppID)</label>
-                <input type="text" id="asrVolcanoAppId" placeholder="火山引擎控制台获取的 AppID" style="width:100%;"/>
-              </div>
-              <div class="form-group">
-                <label for="asrVolcanoToken">访问令牌 (Token)</label>
-                <input type="password" id="asrVolcanoToken" placeholder="火山引擎控制台获取的 Token" style="width:100%;"/>
-              </div>
-              <div class="form-group">
-                <label for="asrVolcanoCluster">集群标识 (Cluster)</label>
-                <input type="text" id="asrVolcanoCluster" placeholder="volcengine_streaming_common" style="width:100%;"/>
+                <label for="asrVolcanoApiKey">Ark API Key</label>
+                <input type="password" id="asrVolcanoApiKey" placeholder="火山方舟 API Key（与 LLM 配置通用）" style="width:100%;"/>
                 <small style="color:var(--text-tertiary);display:block;margin-top:4px;">
-                  通用流式识别默认值：volcengine_streaming_common
+                  留空则自动使用「API 配置」中已填写的 Key
+                </small>
+              </div>
+              <div class="form-group">
+                <label>识别模型</label>
+                <input type="text" value="豆包流式语音识别模型 2.0（doubao-seed-asr-2.0）" disabled style="width:100%;opacity:0.7;"/>
+                <small style="color:var(--text-tertiary);display:block;margin-top:4px;">
+                  Resource-Id：volc.seedasr.sauc.duration<br/>
+                  端点：wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async
                 </small>
               </div>
               <div class="form-group" style="background:var(--bg-secondary);border-radius:8px;padding:12px;margin-top:16px;">
                 <p style="margin:0;font-size:12px;color:var(--text-secondary);">
-                  📖 获取方式：火山引擎控制台 → 语音技术 → 应用管理 → 创建应用 → 获取 AppID 和 Token
+                  📖 豆包语音模型 2.0 使用火山方舟 Ark API Key 鉴权（非语音控制台的 AppID/Token），需账号已开通对应语音模型；不支持 Auto 切换
                 </p>
-                <a href="https://www.volcengine.com/docs/82379/2516286" target="_blank" style="font-size:12px;color:var(--accent-primary);">查看文档 →</a>
+                <a href="https://www.volcengine.com/docs/82379/2516286" target="_blank" style="font-size:12px;color:var(--accent-primary);">查看配置文档 →</a>
               </div>
             </div>
 
@@ -2927,6 +3308,27 @@
             </div>
             <div id="asrConfigStatus" style="margin-top:12px;font-size:13px;"></div>
           </div>
+
+          <div class="voice-config-section" style="margin-top:24px;padding-top:20px;border-top:0.5px solid var(--border-color);">
+            <h3 style="margin:0 0 8px 0;" data-i18n="voice.capture.settingsTitle">🧠 知识跟随</h3>
+            <p style="color:var(--text-secondary);margin:0 0 12px 0;font-size:13px;" data-i18n="voice.capture.settingsDesc">
+              录音过程中自动识别问题，结合上文与记事本知识调用小忆实时推送答案；关闭后仍可双击任意转写句子手动提问。
+            </p>
+            <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-size:13px;color:var(--text-primary);">
+              <input type="checkbox" id="knowledgeFollowToggle" style="accent-color:var(--accent-primary);width:16px;height:16px;">
+              <span data-i18n="voice.capture.settingsLabel">开启录音中的自动知识跟随（默认关闭）</span>
+            </label>
+            <div class="form-group" style="margin-top:16px;">
+              <label for="knowledgeFollowEngine" style="display:block;margin-bottom:8px;font-weight:600;" data-i18n="voice.capture.engineLabel">知识跟随引擎</label>
+              <select id="knowledgeFollowEngine" class="settings-input" style="width:100%;">
+                <option value="doubao" data-i18n="voice.capture.engineDoubao">豆包 CLI（默认，低推理强度）</option>
+                <option value="dsh" data-i18n="voice.capture.engineDsh">DSH 极简模式</option>
+              </select>
+              <small style="color:var(--text-tertiary);display:block;margin-top:6px;" data-i18n="voice.capture.engineHint">
+                豆包引擎复用你已登录的豆包账号与知识；DSH 引擎走本地极简模式，适合离线资料问答。
+              </small>
+            </div>
+          </div>
         </div>
 
         <!-- 向量数据库 -->
@@ -2957,6 +3359,26 @@
           </div>
 
           <div id="vectorResults" class="vector-results"></div>
+
+          <!-- 录音摘要总结 -->
+          <div class="rs-config">
+            <div class="rs-head">
+              <div class="rs-head-text">
+                <h4 class="settings-section-title" style="margin:0;">🎙️ 录音摘要总结</h4>
+                <p class="rs-sub">打开含录音的笔记时，由大模型自动识别场景并提炼核心观点、待办、达成/未达成事项。各模板的 System Prompt 可编辑。</p>
+              </div>
+              <label class="rs-switch">
+                <input type="checkbox" id="rsEnabled" checked />
+                <span class="rs-slider"></span>
+              </label>
+            </div>
+            <div id="rsTemplateList" class="rs-template-list"></div>
+            <div class="rs-actions">
+              <button class="btn primary" id="rsSaveBtn">保存配置</button>
+              <button class="btn secondary" id="rsResetBtn">恢复默认 Prompt</button>
+              <span id="rsSaveStatus" class="rs-status"></span>
+            </div>
+          </div>
         </div>
 
         <!-- 剪贴板配置 -->
@@ -3086,34 +3508,271 @@
           </div>
         </div>
 
+        <!-- 集成（MCP / CLI） -->
+
         <!-- 关于 -->
+        <div class="settings-panel hidden" id="vaultPanel">
+          <div class="reminder-settings-section">
+            <h4 data-i18n="vault.settings">🔒 保险库设置</h4>
+            <p style="color:var(--text-tertiary);font-size:12px;margin:4px 0 16px;" data-i18n="vault.subtitle"></p>
+
+            <div class="reminder-setting-group">
+              <h5 data-i18n="vault.locked">🔐 加密会话</h5>
+              <label class="setting-toggle-row">
+                <div>
+                  <span class="setting-label" data-i18n="vault.setting.autoLock">闲置时自动锁定加密会话</span>
+                </div>
+                <input type="checkbox" id="vaultAutoLock">
+              </label>
+              <div class="setting-input-row">
+                <span class="setting-label" data-i18n="vault.setting.idleTimeout">闲置锁定时长</span>
+                <select id="vaultIdleTimeout" style="width:120px;">
+                  <option value="60">1 min</option>
+                  <option value="180">3 min</option>
+                  <option value="300" selected>5 min</option>
+                  <option value="600">10 min</option>
+                  <option value="900">15 min</option>
+                </select>
+              </div>
+              <label class="setting-toggle-row">
+                <div>
+                  <span class="setting-label" data-i18n="vault.setting.lockOnLeave">离开保险库时立即锁定</span>
+                </div>
+                <input type="checkbox" id="vaultLockOnLeave">
+              </label>
+              <label class="setting-toggle-row">
+                <div>
+                  <span class="setting-label" data-i18n="vault.setting.enableTouchID">启用 Touch ID</span>
+                </div>
+                <input type="checkbox" id="vaultEnableTouchID">
+              </label>
+              <label class="setting-toggle-row">
+                <div>
+                  <span class="setting-label" data-i18n="vault.setting.sensitiveSuggestion">高敏关键词加密建议</span>
+                </div>
+                <input type="checkbox" id="vaultSensitiveSuggestion">
+              </label>
+              <div class="setting-input-row">
+                <button class="vault-btn ghost" id="vaultChangePwBtn" data-i18n="vault.setting.changePassword">修改主密码</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="settings-panel hidden" id="aboutPanel">
           <div class="about-section">
               <div class="about-logo-area">
               <div class="about-logo">M</div>
-              <h2 class="about-app-name">Memora</h2>
-              <span class="about-version">v3.0.0</span>
+              <h2 class="about-app-name">Memora Vault</h2>
+              <span class="about-version" id="aboutVersion">v3.6.0</span>
             </div>
 
             <div class="about-description">
               <p data-i18n="about.description">AI 驱动的个人记忆与知识管理助手 — 感知、沉淀、理解、反馈、进化，让每一天的想法与知识都有迹可循。</p>
             </div>
 
+            <!-- 标准配置模板 / 配置总览 / 对话配置引导（configOverview.js 渲染） -->
+            <section id="aboutConfigOverview" class="cfg-about" aria-label="标准配置模板">
+              <div class="cfg-loading">正在读取配置…</div>
+            </section>
+
+            <div class="ig-wrap">
+            <div class="ig-gw-card" id="igGatewayCard">
+              <span class="ig-gw-badge" id="igGwBadge">●</span>
+              <div class="ig-gw-text">
+                <span class="ig-gw-url" id="igGwUrl"></span>
+                <span class="ig-gw-sub" id="igGwSub"></span>
+              </div>
+              <button class="ig-copy" id="igGwCopy" type="button">📋 复制地址</button>
+            </div>
+            <div class="ig-hero">
+              <div class="ig-hero-icon">🔌</div>
+              <div>
+                <h3>与智能体集成</h3>
+                <p>把 Memora 的待办、笔记、记忆、知识库、用户画像、文件库与日程接入 <strong>豆包工作</strong>、DSH、Trae、Claude Code 等智能体，让 AI 直接读写你的个人数据。</p>
+              </div>
+            </div>
+
+            <!-- 工作原理 -->
+            <div class="ig-arch">
+              <div class="ig-arch-node"><span class="ig-arch-ico">🤖</span>智能体</div>
+              <div class="ig-arch-arrow">→</div>
+              <div class="ig-arch-node"><span class="ig-arch-ico">🔌</span>MCP / CLI</div>
+              <div class="ig-arch-arrow">→</div>
+              <div class="ig-arch-node"><span class="ig-arch-ico">🛰️</span>内置网关<br><small>127.0.0.1:3747 · Token 鉴权</small></div>
+              <div class="ig-arch-arrow">→</div>
+              <div class="ig-arch-node"><span class="ig-arch-ico">🗃️</span>本地数据</div>
+            </div>
+            <p class="ig-tip">MCP / CLI 本身是「薄壳」，不直接改文件，所有调用经应用内置网关处理，与正在运行的 Memora <strong>共享同一份数据，无并发覆盖</strong>。</p>
+
+            <!-- 方式一：MCP -->
+            <section class="ig-section">
+              <div class="ig-section-head">
+                <span class="ig-section-badge">方式一 · 推荐</span>
+                <h4>🧩 通过 MCP 接入豆包工作等智能体</h4>
+              </div>
+              <ol class="ig-steps">
+                <li>打开 <strong>豆包工作</strong>（或其他支持 MCP 的客户端）的「设置 → MCP / 扩展工具」；</li>
+                <li>新增一个自定义 MCP Server，将下方配置粘贴进去并保存；</li>
+                <li>保持 <strong>Memora 桌面应用处于运行状态</strong>，即可在对话中让 AI 查询/创建任务、笔记、记忆，以及读取画像、配置、文件与日程。</li>
+              </ol>
+              <div class="ig-code">
+                <div class="ig-code-bar">
+                  <span class="ig-code-lang">JSON · mcpServers</span>
+                  <button class="ig-copy" data-target="igMcpConfig">📋 复制配置</button>
+                </div>
+                <pre id="igMcpConfig"><code>{
+  "mcpServers": {
+    "memora": {
+      "command": "__MEMORA_EXEC__",
+      "args": [
+        "__MEMORA_MCP_ENTRY__"
+      ],
+      "env": { "ELECTRON_RUN_AS_NODE": "1" }
+    }
+  }
+}</code></pre>
+              </div>
+              <div class="ig-callout ig-warn">
+                <span class="ig-callout-ico">⚠️</span>
+                <div>本机未安装独立 Node，因此用 Memora 自带运行时（设置 <code>ELECTRON_RUN_AS_NODE=1</code>）启动。<strong>入口请使用解包的源码路径</strong> <code>src/mcp/memora-server.js</code>，不要指向 <code>app.asar</code> 内部（在本机会触发运行时崩溃）。</div>
+              </div>
+              <div class="ig-callout">
+                <span class="ig-callout-ico">💡</span>
+                <div>若已安装 Node（如通过 fnm/brew），可简化为 <code>"command": "node", "args": ["…/src/mcp/memora-server.js"]</code>，并移除 env。</div>
+              </div>
+            </section>
+
+            <!-- 方式二：CLI -->
+            <section class="ig-section">
+              <div class="ig-section-head">
+                <span class="ig-section-badge ig-badge-alt">方式二 · 进阶</span>
+                <h4>⌨️ 通过命令行 CLI 使用</h4>
+              </div>
+              <p class="ig-sec-desc">适合在终端、脚本或 Shell 自动化中调用。先设置别名（写入 <code>~/.zshrc</code> 可永久生效）：</p>
+              <div class="ig-code">
+                <div class="ig-code-bar">
+                  <span class="ig-code-lang">Shell · 设置别名</span>
+                  <button class="ig-copy" data-target="igAlias">📋 复制</button>
+                </div>
+                <pre id="igAlias"><code>alias memora='ELECTRON_RUN_AS_NODE=1 \
+  __MEMORA_EXEC__ \
+  __MEMORA_CLI_ENTRY__'</code></pre>
+              </div>
+              <p class="ig-sec-desc">常用命令：</p>
+              <div class="ig-code">
+                <div class="ig-code-bar">
+                  <span class="ig-code-lang">Shell · 示例</span>
+                  <button class="ig-copy" data-target="igCli">📋 复制</button>
+                </div>
+                <pre id="igCli"><code>memora status                          # 查看网关连接状态
+memora tasks ls                        # 任务列表
+memora tasks add "给客户发报价" --due 2026-10-01T09:00:00+08:00 --priority high
+memora tasks done &lt;id&gt;                 # 标记完成
+memora notes ls --category task        # 按分类查看笔记
+memora notes add "会议要点…" --title "周会纪要" --tags work,meeting
+memora notes search "关键词"            # 搜索笔记
+memora memories add "偏好：深色模式"     # 写入一条记忆
+memora search "关键词"                  # 跨任务/笔记/记忆/知识库全局搜索
+memora stats                           # 全域统计（加 --json 输出原始 JSON）
+memora mcp                             # 直接以 MCP stdio server 启动</code></pre>
+              </div>
+              <div class="ig-callout">
+                <span class="ig-callout-ico">🔒</span>
+                <div>写入操作需 Memora 应用在线；应用未运行时，<strong>查询类命令自动降级为只读</strong>（直读本地数据文件）。所有命令支持 <code>--json</code>。</div>
+              </div>
+            </section>
+
+            <!-- 环境变量 -->
+            <section class="ig-section">
+              <div class="ig-section-head">
+                <span class="ig-section-badge ig-badge-gray">配置</span>
+                <h4>🧭 环境变量与鉴权</h4>
+              </div>
+              <div class="ig-env-grid">
+                <div class="ig-env-item">
+                  <code>MEMORA_USER_DATA</code>
+                  <span>覆盖 userData 目录（默认 <code>~/Library/Application Support/memora</code>）</span>
+                </div>
+                <div class="ig-env-item">
+                  <code>MEMORA_GATEWAY_URL</code>
+                  <span>自定义网关地址，需与 <code>MEMORA_TOKEN</code> 配合使用</span>
+                </div>
+                <div class="ig-env-item">
+                  <code>MEMORA_TOKEN</code>
+                  <span>网关 Bearer Token，自动读取自 userData 下的 <code>gateway.json</code></span>
+                </div>
+              </div>
+            </section>
+
+            <!-- 可用工具 -->
+            <section class="ig-section">
+              <div class="ig-section-head">
+                <span class="ig-section-badge ig-badge-gray">37 个工具</span>
+                <h4>🛠️ MCP 可用工具一览</h4>
+              </div>
+              <div class="ig-tool-groups">
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">✅ 任务</span>
+                  <div class="ig-chips">
+                    <span>memora_list_tasks</span><span>memora_get_task</span><span>memora_create_task</span><span>memora_update_task</span><span>memora_complete_task</span><span>memora_delete_task</span><span>memora_task_stats</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">📝 笔记</span>
+                  <div class="ig-chips">
+                    <span>memora_list_notes</span><span>memora_get_note</span><span>memora_create_note</span><span>memora_update_note</span><span>memora_delete_note</span><span>memora_search_notes</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">🧠 记忆</span>
+                  <div class="ig-chips">
+                    <span>memora_list_memories</span><span>memora_add_memory</span><span>memora_update_memory</span><span>memora_delete_memory</span><span>memora_memory_stats</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">📚 知识</span>
+                  <div class="ig-chips">
+                    <span>memora_list_atoms</span><span>memora_add_atom</span><span>memora_update_atom</span><span>memora_delete_atom</span><span>memora_list_clusters</span><span>memora_create_cluster</span><span>memora_delete_cluster</span><span>memora_list_articles</span><span>memora_delete_article</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">👤 画像与配置</span>
+                  <div class="ig-chips">
+                    <span>memora_get_profile</span><span>memora_get_config</span><span>memora_config_schema</span><span>memora_config_get</span><span>memora_config_set</span><span>memora_config_reset</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">📁 文件与日程</span>
+                  <div class="ig-chips">
+                    <span>memora_list_docs</span><span>memora_get_schedule</span>
+                  </div>
+                </div>
+                <div class="ig-tool-group">
+                  <span class="ig-tool-label">🌐 全局</span>
+                  <div class="ig-chips">
+                    <span>memora_search</span><span>memora_stats</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
             <div class="about-features">
               <h4 data-i18n="about.features">✨ 核心特色</h4>
               <div class="about-feature-grid">
                 <div class="about-feature-item">
-                  <span class="about-feature-icon">🤖</span>
+                  <span class="about-feature-icon">🧑‍🚀</span>
                   <div>
-                    <strong>M-Agent 智能体</strong>
-                    <span>Claude Code SDK 驱动，Skill/MCP/工具链全复用，执行过程可视</span>
+                    <strong>DSH 智能体工作台</strong>
+                    <span>DeepSeek Harness 随包分发、独立运行时，一键升级与回退，自动挂接 Memora MCP</span>
                   </div>
                 </div>
                 <div class="about-feature-item">
-                  <span class="about-feature-icon">🌐</span>
+                  <span class="about-feature-icon">🐱</span>
                   <div>
-                    <strong>OpenRouter 多模型</strong>
-                    <span>Anthropic 代理零侵入，数百种模型即选即用，Skill 全可用</span>
+                    <strong>桌面宠物小忆</strong>
+                    <span>常驻桌面边缘，状态随任务/提醒联动，双击快速新建笔记</span>
                   </div>
                 </div>
                 <div class="about-feature-item">
@@ -3124,38 +3783,10 @@
                   </div>
                 </div>
                 <div class="about-feature-item">
-                  <span class="about-feature-icon">🔗</span>
-                  <div>
-                    <strong data-i18n="about.feature.graph">知识图谱</strong>
-                    <span data-i18n="about.feature.graph.desc">力导向可视化 + Graph RAG，实体关系一目了然</span>
-                  </div>
-                </div>
-                <div class="about-feature-item">
-                  <span class="about-feature-icon">🔍</span>
-                  <div>
-                    <strong data-i18n="about.feature.knowledge">知识跟随</strong>
-                    <span data-i18n="about.feature.knowledge.desc">智能搜索、聚类分析、知识萃取，多维知识发现</span>
-                  </div>
-                </div>
-                <div class="about-feature-item">
                   <span class="about-feature-icon">📋</span>
                   <div>
                     <strong data-i18n="about.feature.clipboard">剪贴板监控</strong>
                     <span data-i18n="about.feature.clipboard.desc">智能检测 + 暂存聚合 + 动态频率，内容自动入库</span>
-                  </div>
-                </div>
-                <div class="about-feature-item">
-                  <span class="about-feature-icon">🏢</span>
-                  <div>
-                    <strong data-i18n="about.feature.org">组织协作</strong>
-                    <span data-i18n="about.feature.org.desc">云端配置同步 + 多 AppKey 独立管控 + 权限管理</span>
-                  </div>
-                </div>
-                <div class="about-feature-item">
-                  <span class="about-feature-icon">🤝</span>
-                  <div>
-                    <strong data-i18n="about.feature.expertTeam">专家团群聊</strong>
-                    <span data-i18n="about.feature.expertTeam.desc">多 Agent 协作对话 + 主持人自动调度 + 专家观点碰撞</span>
                   </div>
                 </div>
               </div>
@@ -3163,6 +3794,42 @@
 
               <div class="about-changelog">
               <h4 data-i18n="about.changelog">📋 版本说明</h4>
+              <div class="about-changelog-item">
+                <span class="changelog-version">v3.6.1</span>
+                <span class="changelog-date">2026-10</span>
+                <ul>
+                  <li>🎙️ 语音转写修复 — 修复录音时实时转译正常、点击停止却提示失败且文字消失的问题（末帧等待最终结果），句尾音频不再丢失，三处话筒统一生效</li>
+                  <li>🧩 内置 DSH 升级至 0.2.1 — 「还原最近版本」支持相邻版本互换并二次确认，镜像源下拉样式修正</li>
+                  <li>🐱 桌面宠物小忆 — 设置→外观新增显隐开关，隐藏后可从设置或菜单栏托盘随时调回，状态持久化</li>
+                  <li>📒 记事本 — 写完自动打标签/建分类（图谱页隐藏，底层关联照常构建）</li>
+                  <li>ℹ️ 关于页精简 — 移除已下线功能的介绍卡片</li>
+                </ul>
+              </div>
+              <div class="about-changelog-item">
+                <span class="changelog-version">v3.6.0</span>
+                <span class="changelog-date">2026-10</span>
+                <ul>
+                  <li>🧑‍🚀 原生 DSH 工作台 — DeepSeek Harness 0.2.1 随包分发，独立 Node 运行时绑定，离线可用；AI 助手升级为完整智能体工作台</li>
+                  <li>🔄 DSH 一键升级 — 镜像源检查更新、原子切换安装、失败自动回滚，支持「自动升级」每日巡检，可在相邻版本间一键还原或恢复内置版本</li>
+                  <li>🧩 MCP 工具扩展至 33 个 — 新增用户画像、公开配置、文件库、日程视图读取；DSH 中自动挂接 Memora MCP，智能体可直接访问个人数据</li>
+                  <li>🔑 配置互通 — Memora 的方舟 Ark Key / 模型自动同步至 DSH，火山 AgentPlan 联网搜索（豆包搜索 Harness）开箱即用</li>
+                  <li>🐱 桌面宠物「小忆」— 常驻桌面边缘、呼吸/专注/思考/提醒多状态，双击快速新建笔记，边缘吸附与防穿透修复</li>
+                  <li>🌊 深海暗夜配色重构 — 对齐 DSH 暗黑质感（#151517 底色 + DeepSeek 蓝），主题实时双向跟随</li>
+                  <li>🛡️ 稳定性加固 — 主进程全局异常兜底、子进程管道错误治理，修复剪贴板长文笔记内容丢失等问题</li>
+                </ul>
+              </div>
+              <div class="about-changelog-item">
+                <span class="changelog-version">v3.4.0</span>
+                <span class="changelog-date">2026-09</span>
+                <ul>
+                  <li>🔌 智能体集成 — 新增「设置 → 集成」，提供 MCP 与 CLI 完整使用说明，一键复制接入配置</li>
+                  <li>🧩 MCP Server 升级 — 29 个工具，覆盖任务/笔记/记忆/知识库读写与跨域全局搜索</li>
+                  <li>⌨️ CLI 完善 — 全域增删改查、统计与 <code>--json</code>，应用离线时查询自动降级为只读</li>
+                  <li>🧭 新建任务由弹窗改为右侧主内容区展示，与记事本/对话处于同一位置，返回自动回到原视图</li>
+                  <li>📝 编辑器多渲染模式（富文本 / Markdown / 代码 / HTML / 文本）</li>
+                  <li>🏷️ 标签体系治理 — 分组分级、展开更多，源头 Prompt 受控词表，标签标题国际化补全</li>
+                </ul>
+              </div>
               <div class="about-changelog-item">
                 <span class="changelog-version">v3.0.0</span>
                 <span class="changelog-date">2026-06</span>
@@ -3265,7 +3932,7 @@
 
             <div class="about-footer">
               <p>Designed & Built by <strong>Dean Zhu</strong></p>
-              <p class="about-copyright">© 2026 Memora. All rights reserved.</p>
+              <p class="about-copyright">© 2026 Memora Vault. All rights reserved.</p>
             </div>
           </div>
         </div>
@@ -3346,16 +4013,60 @@
   <script src="scripts/graph/graphRAG.js"></script>
   <script src="scripts/graph/graphView.js"></script>
 <script src="scripts/documents.js"></script>
+<script src="scripts/feishu-doubao.js"></script>
 <script src="scripts/localFiles.js"></script>
 <script src="scripts/insight.js"></script>
 <script src="scripts/audit.js"></script>
 <script src="scripts/expert.js"></script>
 <script src="scripts/expertSettings.js"></script>
 <script src="scripts/task-manager.js"></script>
+<script src="scripts/pet-settings.js"></script>
+<script src="scripts/notes/notebookCategories.js"></script>
+<script src="scripts/dshMenuAnchor.js"></script>
 <script src="scripts/app.js"></script>
 <script src="scripts/app-prompt-manager.js"></script>
 <script src="scripts/app-ai-tasks.js"></script>
 <script src="scripts/app-clipboard-dialog.js"></script>
+<script src="scripts/doclib/doclibPanelsUtil.js"></script>
+<script src="scripts/doclib/doclibView.js"></script>
+<script src="scripts/doclib/doclibGraph.js"></script>
+<script src="scripts/doclib/doclibSearchPanel.js"></script>
+<script src="scripts/doclib/doclibVersionPanel.js"></script>
+<script src="scripts/doclib/doclibDedupePanel.js"></script>
+<script src="scripts/doclib/doclibOrganizeWizard.js"></script>
+<script src="scripts/vault/vaultView.js"></script>
+<script src="scripts/notes/notePasteLinks.js"></script>
+<script src="scripts/notes/noteMediaGuard.js"></script>
+<script src="scripts/notes/noteCompose.js"></script>
+<script src="scripts/notes/noteMerge.js"></script>
+<script src="scripts/audioKnowledgeExtras.js"></script>
+<script src="scripts/audio/audioSidecar.js"></script>
+<script src="scripts/knowledge/knowledgeI18n.js"></script>
+<script src="scripts/knowledge/knowledgeQuestion.js"></script>
+<script src="scripts/knowledge/knowledgeRetriever.js"></script>
+<script src="scripts/knowledge/knowledgePanel.js"></script>
+<script src="scripts/knowledge/knowledgeRunner.js"></script>
+<script src="scripts/knowledge/knowledgeFollow.js"></script>
+<script src="scripts/knowledge/knowledgeSettings.js"></script>
+<script src="scripts/audio/audioWorkspaceDom.js"></script>
+<script src="scripts/audio/audioTranscript.js"></script>
+<script src="scripts/audio/audioPlayer.js"></script>
+<script src="scripts/audio/audioPlayerPrefs.js"></script>
+<script src="scripts/audio/audioChapters.js"></script>
+<script src="scripts/audio/audioSummary.js"></script>
+<script src="scripts/audio/audioExport.js"></script>
+<script src="scripts/audio/audioWorkspaceActions.js"></script>
+<script src="scripts/audio/audioQaHistory.js"></script>
+<script src="scripts/audio/audioWorkspace.js"></script>
+<script src="scripts/audio/audioTaskRef.js"></script>
+<script src="scripts/voice/voiceCaptureDom.js"></script>
+<script src="scripts/voice/voiceCaptureSession.js"></script>
+<script src="scripts/voice/voiceCaptureSave.js"></script>
+<script src="scripts/voice/voiceCapture.js"></script>
+<script src="scripts/dshPrefill.js"></script>
+<script src="scripts/localeConfigBridge.js"></script>
+<script src="scripts/configOverview.js"></script>
+<script src="scripts/auth/localAuthUI.js"></script>
 <script>
   console.log('[HTML] All scripts loaded');
 </script>

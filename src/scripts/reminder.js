@@ -63,7 +63,7 @@ const Reminder = {
     const message = this.getReminderMessage(reminder);
     
     if (this.settings.notificationEnabled) {
-      this.showNotification('忆境 Memora 提醒', message);
+      this.showNotification('Memora Vault', message);
     }
 
     if (this.settings.inAppNotifyEnabled) {
@@ -139,7 +139,7 @@ const Reminder = {
       <div style="display:flex;align-items:flex-start;gap:8px;">
         <span style="font-size:18px;">${icons[type] || icons.info}</span>
         <div style="flex:1;">
-          <div style="font-weight:600;margin-bottom:2px;">忆境 Memora 提醒</div>
+          <div style="font-weight:600;margin-bottom:2px;">Memora Vault</div>
           <div style="color:#86868b;line-height:1.4;">${message}</div>
         </div>
         <button onclick="this.closest('#inAppReminderNotify').remove()" style="background:none;border:none;cursor:pointer;font-size:16px;color:#aeaeb2;padding:0;">×</button>

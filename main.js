@@ -8,6 +8,16 @@ try { require('dotenv').config(); } catch (_) {}
 process.stdout.on('error', (err) => { if (err.code === 'EPIPE') process.exit(0); });
 process.stderr.on('error', (err) => { if (err.code === 'EPIPE') process.exit(0); });
 
+// 全局兜底：主进程未捕获异常 / 未处理 rejection 只记录日志，不弹 Electron 原生 showErrorBox。
+// 原生错误框的 -[NSAlert runModal] 会阻塞整个主进程事件循环（CDP、IPC、窗口交互全部停摆），
+// 历史上曾因单个 IPC 回调抛错导致全应用假死。任何业务异常都不应拖垮整个应用。
+process.on('uncaughtException', (err) => {
+  try { console.error('[Main] uncaughtException:', (err && err.stack) || err); } catch (_) {}
+});
+process.on('unhandledRejection', (reason) => {
+  try { console.error('[Main] unhandledRejection:', (reason && reason.stack) || reason); } catch (_) {}
+});
+
 // Electron 28 + macOS: getUserMedia + AudioContext 可能导致渲染进程 SIGSEGV(crashed 11)
 // 禁用音频服务沙箱化可修复此问题（Chromium 已知 bug）
 app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox,AudioServiceOutOfProcess');
@@ -17,16 +27,77 @@ app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
+// 单实例锁的锁目录取当前 userData，因此必须在 requestSingleInstanceLock() 之前确定数据目录。
+// 按发行渠道分离：打包版 → memoravault（日常使用的稳定数据）；开发版 → memoravault-dev。
+// 二者 userData 完全独立（单实例锁 / dsh-home / dsh-runtime / 数据库 / 小忆会话），
+// 因此已安装版本与开发版可同时运行，互不抢占、互不污染。
+const path = require('path');
+const DATA_DIR_NAME = app.isPackaged ? 'memoravault' : 'memoravault-dev';
+try { app.setPath('userData', path.join(app.getPath('appData'), DATA_DIR_NAME)); } catch (_) {}
+
 // 单实例锁：防止多个 Electron 实例同时运行（避免疯狂开窗口）
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   // 如果已有实例在运行，直接退出
   app.quit();
 }
-const path = require('path');
 const { exec } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+// 保险库 IPC 收敛层（vault:* 统一注册，不在本文件内联业务逻辑）
+const vaultIPC = require('./src/vault/vault-ipc');
+const { cleanupStaleSessions } = require('./src/vault/tempSession');
+// 记事本扩展 IPC：附件粘贴 + 文件夹分组
+const notebookExtrasIPC = require('./src/notebookExtras/notebook-extras-ipc');
+// 文档库（普通文档库）IPC：本地扫描 + 笔记附件 + hash + 关联
+const doclibIPC = require('./src/doclib/doclib-ipc');
+const doclibScheduler = require('./src/doclib/doclibScheduler');
+// 豆包 CLI：DSH MCP 挂接 + 任务归档索引队列
+const { ensureDshDoubaoMcp } = require('./main-process/dsh/mcp-doubao-cli');
+const doubaoCliArchive = require('./main-process/doubao-cli/archive-queue');
+// 本地账号（可配置，默认关闭）：scrypt 账号库 + IPC 收敛
+const { createLocalAuthStore } = require('./src/auth/localAuthStore');
+const { registerLocalAuthIPC } = require('./src/auth/local-auth-ipc');
+// 系统壳能力 IPC 收敛层（system:* 统一注册：Finder 定位本地文件）
+const systemIpc = require('./main-process/ipc/system');
+// 窗口导航防护：链接一律走系统浏览器，禁止应用窗口被网页导航顶掉
+const navigationGuard = require('./main-process/navigationGuard');
+// Agent 产物系统 IPC 收敛层（artifacts:* 统一注册）
+const artifactsIpc = require('./main-process/ipc/artifacts');
+// 关系人脉图谱 IPC 收敛层（relationship:* 统一注册）
+const relationshipIpc = require('./main-process/ipc/relationship');
+// v2.3 洞察模块 IPC 收敛层（insight:* 统一注册；并向 multimodal 提供共享 helper）
+const insightIpc = require('./main-process/ipc/insight');
+// v2.3 多模态知识库 IPC 收敛层（multimodal:* 统一注册）
+const multimodalIpc = require('./main-process/ipc/multimodal');
+// 语音 ASR 实时识别 IPC 收敛层（asr:* 统一注册）
+const asrIpc = require('./main-process/ipc/asr');
+// ASR 逐句时间戳旁车存储 IPC（audio-segments:* 统一注册）
+const audioSegmentsIpc = require('./main-process/ipc/audioSegments');
+// DSH 只读状态 IPC（dsh:get-status，知识跟随排队判断）
+const dshStatusIpc = require('./main-process/ipc/dshStatus');
+// 录音摘要总结 IPC 收敛层（recsummary:* 统一注册）
+const recsummaryIpc = require('./main-process/ipc/recsummary');
+// 语音工作台 IPC（波形/导出/片段/AI 章节关键词/语音库）
+const audioStudioIpc = require('./main-process/ipc/audioStudio');
+// 记事本 IPC 收敛层（notebook* 统一注册）
+const notebookIpc = require('./main-process/ipc/notebook');
+// Prompt 文件管理/变量预览/优化器 IPC 收敛层（prompt:* + optimizer:* 统一注册）
+const promptIpc = require('./main-process/ipc/prompt');
+// 专家系统/专家团群聊 IPC 收敛层（experts:* + expert-groups:* + expert-chat:*）
+const expertsIpc = require('./main-process/ipc/experts');
+// Skill 管理（v2.7 CC 模式）IPC 收敛层（skill:* 统一注册；导出 getSkillsDir 供 CC 自动安装复用）
+const skillIpc = require('./main-process/ipc/skill');
+// SkillHub 市场集成 IPC 收敛层（skillhub:* 统一注册；导出 execAsync 回喂 skill 域解压）
+const skillhubIpc = require('./main-process/ipc/skillhub');
+// v3.1 向量数据库 IPC 收敛层（vector:* 统一注册；导出 checkVectorConsistency 供启动检查）
+const vectorIpc = require('./main-process/ipc/vector');
+// 知识萃取 IPC 收敛层（knowledge:*；导出 extractKnowledgeAtoms/getClusteringCallStats 供主流程复用）
+const knowledgeIpc = require('./main-process/ipc/knowledge');
+// 知识图谱 / GraphRAG IPC 收敛层（graph:* 统一注册）
+const graphIpc = require('./main-process/ipc/graph');
+// 云端同步 IPC 收敛层（sync:*；导出 syncApiRequest/uploadNoteImage/deleteNoteImage/isServerImagePath/serverPathToLocalFilename 供跨域复用）
+const syncIpc = require('./main-process/ipc/sync');
 const FormData = require('form-data');
 
 // Anthropic-to-OpenAI Proxy（OpenRouter 集成）
@@ -38,7 +109,83 @@ let anthropicProxyPort = null;
 const { subTaskPoller, extractTaskIds } = require('./src/proxy/subtask-poller');
 
 // DeepSeek Harness (dsh) 运行时客户端（v4.0 DSH 模式）
-const { DshRuntime, resolveNodeCommand } = require('./dsh/dshClient');
+const { DshRuntime, resolveNodeCommand, resolveDshBin, setDshOverlayDir, getDshVersionInfo } = require('./dsh/dshClient');
+const { DshWebServer } = require('./main-process/dsh-web-server');
+
+// ─── 桌面宠物：独立模块（main-process/pet-window.js + pet/），主进程仅做最小只读挂钩 ───
+const { initPet } = require('./main-process/pet-window');
+const { createPetPower } = require('./main-process/pet-power');
+// 桌宠右键「整理今日网址」：业务与历史库读取在 url-digest.js，此处仅注入依赖
+const { init: initUrlDigest } = require('./main-process/url-digest');
+// 桌宠 × 豆包工作：连接/探针/状态机/每日笔记全部在 main-process/doubao/*，此处仅装配
+const { init: initDoubaoPet } = require('./main-process/doubao/service');
+const { registerDoubaoIPC } = require('./main-process/ipc/doubao');
+// 桌宠 × Trae：只读采样 trae-cli 会话 rollout，任务完成时气泡提醒（不写记事本）
+const traePet = require('./main-process/trae/service');
+// 小忆能力扩展（P1 面板 / P2 待办执行 / P3 文件检索）：全部为工厂 + 依赖注入
+const { createTurnService } = require('./main-process/dsh/turn-service');
+const { createProviderRoute } = require('./main-process/dsh/provider-route');
+const { DEFAULT_DSH_CONFIG, DSH_PROVIDER_PRESETS, ARK_AGENTPLAN_MODELS } = require('./main-process/dsh/provider-presets');
+const { createSessionQueue } = require('./main-process/pet-agent/session-queue');
+const { createDshSessionIndex } = require('./main-process/dsh/session-index');
+const { createTaskIntent } = require('./main-process/pet-agent/task-intent');
+const { createTaskRunner } = require('./main-process/pet-agent/task-runner');
+const { createChatStore } = require('./main-process/pet-agent/chat-store');
+const { createFileSearch } = require('./main-process/pet-agent/file-search');
+const { createQuickChat } = require('./main-process/pet-agent/quick-chat');
+const { createPetPanelWindow } = require('./main-process/pet-panel-window');
+const { registerAgentIPC } = require('./main-process/ipc/agent');
+// 豆包 CLI 任务 IPC 收敛层（doubao-cli:*；业务在 main-process/doubao-cli/*）
+const { registerDoubaoCliIPC } = require('./main-process/ipc/doubao-cli');
+const { registerKnowledgeIPC } = require('./main-process/ipc/knowledge');
+const systemActions = require('./main-process/pet-agent/system-actions');
+let petManager = null;
+let petPower = null;
+let doubaoPet = null;
+// 小忆面板窗口实例与「关闭文件夹窗口」菜单回调（均延迟就绪，经 getter 取用）
+let agentPanelWindow = null;
+let agentCloseFolders = null;
+// 挂钩统一走以下安全包装：宠物未启动/异常时绝不影响业务链路
+function petThinking(active, source) { try { petManager && petManager.bus.setThinking(!!active, source || 'dsh'); } catch (_) {} }
+function petFocus(active) { try { petManager && petManager.bus.setFocus(!!active); } catch (_) {} }
+function petNotify(kind, bubble) { try { petManager && petManager.bus.notify(kind, bubble); } catch (_) {} }
+function petHappy(kind, bubble) { try { petManager && petManager.bus.happy(kind, bubble); } catch (_) {} }
+// dsh 运行时细分状态（全部经安全包装，宠物未启动/异常绝不影响业务链路）
+function petConnecting(active) { try { petManager && petManager.bus.setConnecting(!!active); } catch (_) {} }
+function petWorking(active) { try { petManager && petManager.bus.setWorking(!!active); } catch (_) {} }
+function petSpeaking(active) { try { petManager && petManager.bus.setSpeaking(!!active); } catch (_) {} }
+function petAsking(active) { try { petManager && petManager.bus.setAsking(!!active); } catch (_) {} }
+function petError(active) { try { petManager && petManager.bus.setError(!!active); } catch (_) {} }
+function petSubagent(active) { try { petManager && petManager.bus.setSubagent(!!active); } catch (_) {} }
+function petDshReset() { try { petManager && petManager.bus.resetDsh(); } catch (_) {} }
+
+// ─── 功能开关（打包后可在 Resources/app-config.json 修改；默认关闭）───
+function loadFeatureFlags() {
+  const flags = { localAuth: false };
+  try {
+    const candidates = app.isPackaged
+      ? [path.join(process.resourcesPath, 'app-config.json')]
+      : [path.join(__dirname, 'build', 'app-config.json'), path.join(__dirname, 'app-config.json')];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        const cfg = JSON.parse(fs.readFileSync(c, 'utf8'));
+        if (cfg && cfg.features && typeof cfg.features.localAuth === 'boolean') {
+          flags.localAuth = cfg.features.localAuth;
+        }
+        break;
+      }
+    }
+  } catch (e) {
+    console.error('[Features] Load error:', e.message);
+  }
+  if (process.env.MEMORA_LOCAL_AUTH === '1') flags.localAuth = true;
+  if (process.env.MEMORA_LOCAL_AUTH === '0') flags.localAuth = false;
+  return flags;
+}
+const FEATURE_FLAGS = loadFeatureFlags();
+// 供 preload 同步读取（渲染层守卫需尽早按开关安装）
+ipcMain.on('app:get-feature-flags', (event) => { event.returnValue = FEATURE_FLAGS; });
+if (FEATURE_FLAGS.localAuth) console.log('[Features] Local auth enabled');
 
 // ─── Provider Registry（供应商注册表）───
 const PROVIDER_REGISTRY = {
@@ -264,6 +411,36 @@ let processedClipboardHashes = new Set();
 let processedImageHashes = new Set();  // 剪贴板图片像素级 SHA-256 去重
 const MAX_CLIPBOARD_HASHES = 500; // 限制哈希记录数量防止内存膨胀
 
+// 因临时原因（每日限额 / 接口异常）未能分析的剪贴板内容：排队稍后自动重试
+let deferredClipboardItems = [];
+let deferredClipboardTimer = null;
+const DEFERRED_RETRY_MS = 60000;
+
+/** 记录一条延后分析的剪贴板文本（按文本去重），并确保重试定时器在运行 */
+function enqueueDeferredClipboard(text, reason) {
+  if (!text) return;
+  if (!deferredClipboardItems.some(x => x.text === text)) {
+    deferredClipboardItems.push({ text, reason });
+    console.log(`[Clipboard] ⏱️ 内容已加入延后重试队列 (${deferredClipboardItems.length}条): ${reason}`);
+  }
+  if (!deferredClipboardTimer) {
+    deferredClipboardTimer = setInterval(retryDeferredClipboard, DEFERRED_RETRY_MS);
+  }
+}
+
+/** 定时重试：恢复额度（如跨天计数清零）后自动分析排队内容 */
+async function retryDeferredClipboard() {
+  if (!deferredClipboardItems.length) {
+    if (deferredClipboardTimer) { clearInterval(deferredClipboardTimer); deferredClipboardTimer = null; }
+    return;
+  }
+  // 额度仍不可用：等待下一轮
+  if (!canMakeAICall()) return;
+  const item = deferredClipboardItems.shift();
+  console.log('[Clipboard] 🔄 重试延后分析的剪贴板内容');
+  try { await analyzeClipboardText(item.text); } catch (_) { /* finally 已复位 */ }
+}
+
 // 🔧 辅助函数：同时输出到主进程终端和前端 DevTools
 function _sendLog(msg) {
   console.log(msg);
@@ -332,8 +509,9 @@ async function auditedDeepSeekCall({ module, apiConfig, messages, fetchOptions =
       ...fetchOptions,
     };
 
-    // 🔧 防御：如果调用方没传 signal，自动加 30s 超时
+    // 🔧 防御：如果调用方没传 signal，自动加 120s 超时
     // 防止 API 无响应时 fetch 永远挂起，导致剪贴板 isAnalyzing 卡死
+    // （30s 对思考型模型 + 大 system prompt 不够，剪贴板分析曾因此被误中断）
     let ownAbortController = null;
     let effectiveSignal = signal;
     if (!signal) {
@@ -341,8 +519,8 @@ async function auditedDeepSeekCall({ module, apiConfig, messages, fetchOptions =
       effectiveSignal = ownAbortController.signal;
       setTimeout(() => {
         ownAbortController.abort();
-        console.warn(`[AI] ⚠️ fetch 超时 30s，已自动中断 (module=${module})`);
-      }, 30000);
+        console.warn(`[AI] ⚠️ fetch 超时 120s，已自动中断 (module=${module})`);
+      }, 120000);
     }
 
     const response = await fetch(`${apiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
@@ -418,15 +596,15 @@ let weeklyOptimizerTimer = null;
 // 打包版不内置 LLM API Key，用户必须登录从云端同步或手动填写
 // 开发时通过 .env 的 DEFAULT_API_KEY 配置
 const DEFAULT_API_KEY = process.env.DEFAULT_API_KEY || '';
-const DEFAULT_BASE_URL = process.env.DEFAULT_BASE_URL || 'https://ark.cn-beijing.volces.com/api/coding/v3';
+const DEFAULT_BASE_URL = process.env.DEFAULT_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3';
 const DEFAULT_MODEL = process.env.DEFAULT_MODEL || 'deepseek-v4-flash';
 
 // 大用量 LLM 默认配置（高并发场景：剪贴板分析、记忆提取等高频调用）
-const DEFAULT_HIGHVOL_BASE_URL = process.env.DEFAULT_HIGHVOL_BASE_URL || 'https://ark.cn-beijing.volces.com/api/coding/v3';
+const DEFAULT_HIGHVOL_BASE_URL = process.env.DEFAULT_HIGHVOL_BASE_URL || 'https://ark.cn-beijing.volces.com/api/plan/v3';
 const DEFAULT_HIGHVOL_MODEL = process.env.DEFAULT_HIGHVOL_MODEL || 'deepseek-v4-flash';
 
 // 默认限制（使用内置Key时）
-const DEFAULT_DAILY_LIMIT_FOR_BUILTIN_KEY = 10;
+const DEFAULT_DAILY_LIMIT_FOR_BUILTIN_KEY = 100;
 
 // ===== 全局 AI 模式控制 =====
 // 'agent' = 所有 AI 调用走 ADP 智能体（已有 ADP 用原逻辑，原 LLM 调用改走通用 ADP AppKey）
@@ -434,11 +612,11 @@ const DEFAULT_DAILY_LIMIT_FOR_BUILTIN_KEY = 10;
 // 'dsh'   = 所有对话走 DeepSeek Harness 智能体（dsh --profile sdk 子进程）
 function getGlobalAIMode() {
   const stored = getSetting('global_ai_mode');
-  if (!stored) return 'cc'; // 默认 CC 模式
-  // 迁移：旧存储值为 agent 的，升级为 cc（用户已切换默认模式）
-  if (stored === 'agent') {
-    setSetting('global_ai_mode', 'cc');
-    return 'cc';
+  // 仅保留 DSH：无存储值默认 DSH；旧的 agent/llm/cc 全部迁移为 dsh
+  if (!stored) return 'dsh';
+  if (stored === 'agent' || stored === 'llm' || stored === 'cc') {
+    setSetting('global_ai_mode', 'dsh');
+    return 'dsh';
   }
   return stored;
 }
@@ -459,6 +637,7 @@ const AI_CALLS_DATE_KEY = 'taskflow_ai_calls_date';
 // ===== 远程配置管理（v2.0 组织配置） =====
 let authState = {
   isLoggedIn: false,
+  provider: null,  // 'remote' | 'local' | null
   token: null,
   user: null,  // { id, email, name, org_id, org_name, role }
   env: 'beta',  // 'beta' | 'production'
@@ -1457,7 +1636,8 @@ const FILTER_CONFIG = {
   
   // 纯代码/纯技术格式黑名单（只过滤明显不是人类自然语言的内容，其余全交给AI判断）
   blacklistPatterns: [
-    /^https?:\/\/\S+$/i, // 纯URL
+    /^[a-z][a-z0-9+.-]*:\/\/\S+$/i, // 纯链接（http/https/file/ftp 等任意 scheme）
+    /^(?:~|\/|[A-Za-z]:[\\/])\S*$/, // 纯本地文件路径（/Users/...、~/...、C:\...）
     /^SELECT\s+/i, // SQL查询
     /^{[\s\S]*}$/, // JSON对象
     /^function\s+/i, // 函数定义
@@ -1514,9 +1694,9 @@ function preClassify(text) {
         return { shouldAnalyze: false, reason: '纯英文短文本无上下文' };
       }
     }
-    // 纯词组（2-4个汉字，无标点无动词，如"私有化"）
-    // 检测：全是汉字且 ≤4字 且无标点
-    if (/^[\u4e00-\u9fa5]{1,4}$/.test(trimmed)) {
+    // 纯词组（2-6个汉字，无标点无动词，如"私有化""客户反馈""报价单"）
+    // 检测：全是汉字且 ≤6字 且无标点
+    if (/^[\u4e00-\u9fa5]{1,6}$/.test(trimmed)) {
       return { shouldAnalyze: false, reason: '纯词组（无上下文）' };
     }
     // 纯人名（2-4个汉字 + 可能带姓氏，如"孔德明"）
@@ -1526,9 +1706,18 @@ function preClassify(text) {
     }
   }
 
-  // 3. 黑名单过滤
+  // 2.8 界面路径 / 菜单面包屑 / 层级导航（如"账号 > 安全 > 登录"、"设置/通用/关于"）
+  //     属于复制自界面的导航碎片，非完整知识，严格拒绝
+  if (trimmed.length <= 40 && !hasAtMentionShort && !hasNumberedListShort &&
+      !/[。！？!?；;?？]/.test(trimmed) &&
+      (/\s*[>»›]\s*/.test(trimmed) ||
+       /^[\u4e00-\u9fa5A-Za-z0-9]+(\s*[\/\\]\s*[\u4e00-\u9fa5A-Za-z0-9]+){1,3}$/.test(trimmed))) {
+    return { shouldAnalyze: false, reason: '界面路径/菜单导航（无完整语义）' };
+  }
+
+  // 3. 黑名单过滤（对 trim 后文本匹配，避免前导空格/缩进让 ^ 锚点失效而漏放纯URL等）
   for (const pattern of FILTER_CONFIG.blacklistPatterns) {
-    if (pattern.test(text)) {
+    if (pattern.test(trimmed)) {
       return { shouldAnalyze: false, reason: `匹配黑名单模式: ${pattern}` };
     }
   }
@@ -1546,6 +1735,37 @@ function preClassify(text) {
     hasAtMention,
     hasNumberedList
   };
+}
+
+/**
+ * 保存前本地底线拦截：无论走拆分还是降级单体 Prompt，
+ * 都不允许把明显零碎的内容写进记事本（宁可漏收，不要碎片）。
+ */
+function passesAdmissionBasics(text) {
+  const t = (text || '').trim();
+  if (t.length < 8) return false;                          // 太短，信息量不足
+  if (/^[\u4e00-\u9fa5]{1,6}$/.test(t)) return false;       // 纯汉字词组，无上下文
+  if (t.length <= 40 && /\s*[>»›]\s*/.test(t)) return false; // 菜单/面包屑导航
+  // 纯链接（含 file:// 本地文件链接）/ 纯本地路径：不是可复用记事，直接拦截
+  if (/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(t)) return false;
+  if (/^(?:~|\/|[A-Za-z]:[\\/])\S*$/.test(t)) return false;
+  return true;
+}
+
+// 记事本准入：有效信息字数硬门槛（用户规则：文字须 ≥200 字，只言片语不收）
+const NOTE_MIN_LENGTH = 200;
+// 记事本默认分类（与 src/scripts/app.js getAllCategories 保持一致；AI 返回未知 key 时忽略）
+const DEFAULT_NOTE_CATEGORIES = ['image', 'voice', 'meeting', 'feedback', 'task', 'idea', 'product', 'general'];
+function getMeaningfulCharCount(text) {
+  // 链接与本地路径不计入有效字数；仅统计汉字 / 字母 / 数字
+  const stripped = String(text || '')
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ')
+    .replace(/(?:~|\/|[A-Za-z]:[\\/])[\w./\\-]*/g, ' ');
+  const m = stripped.match(/[一-龥A-Za-z0-9]/g);
+  return m ? m.length : 0;
+}
+function passesNoteLengthGate(text) {
+  return getMeaningfulCharCount(text) >= NOTE_MIN_LENGTH;
 }
 
 function createWindow() {
@@ -1571,11 +1791,15 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      webviewTag: true, // 嵌入原生 dsh Web 工作台（<webview> 标签）
       preload: path.join(__dirname, 'preload.js')
     },
     icon: icon
   });
   
+  // 链接跳转防护：仅允许加载应用自身页面，外部链接交给系统浏览器
+  navigationGuard.harden(mainWindow.webContents);
+
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
 
   // ===== 粘贴图片检测：Ctrl+V / Cmd+V 时，如果剪贴板是纯图片（无文本），自动保存到记事本 =====
@@ -1625,6 +1849,27 @@ function createWindow() {
   });
 }
 
+// 托盘菜单模板（独立函数：宠物显隐变化后可整体刷新勾选态）
+function buildTrayMenuTemplate() {
+  const petVisible = !!petManager && petManager.isVisible();
+  return [
+    { label: '显示主窗口', click: () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.show(); mainWindow.focus(); } } },
+    { label: '开始番茄钟', click: () => mainWindow.webContents.send('start-pomodoro') },
+    { type: 'separator' },
+    { label: `桌面${petManager ? petManager.getConfig().name : '小忆'}`, type: 'checkbox', checked: petVisible, enabled: !!petManager, click: () => petManager && petManager.toggle() },
+    { type: 'separator' },
+    { label: '退出', click: () => {
+      app.isQuitting = true;
+      app.quit();
+    }}
+  ];
+}
+
+// 宠物显隐变化时刷新托盘勾选态
+function refreshTrayPetItem() {
+  if (tray) tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate()));
+}
+
 function createTray() {
   const iconPath = getResourcePath('resources/icon.png');
   let trayIcon;
@@ -1642,18 +1887,8 @@ function createTray() {
   
   tray = new Tray(trayIcon);
 
-  const contextMenu = Menu.buildFromTemplate([
-    { label: '显示主窗口', click: () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.show(); mainWindow.focus(); } } },
-    { label: '开始番茄钟', click: () => mainWindow.webContents.send('start-pomodoro') },
-    { type: 'separator' },
-    { label: '退出', click: () => {
-      app.isQuitting = true;
-      app.quit();
-    }}
-  ]);
-
-  tray.setToolTip('忆境 Memora');
-  tray.setContextMenu(contextMenu);
+  tray.setToolTip('Memora Vault');
+  tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate()));
 
   tray.on('click', () => {
     if (mainWindow) {
@@ -1766,7 +2001,7 @@ function _fixCorruptedImagePaths() {
   let fixed = 0;
 
   for (const note of notebook.notes) {
-    if (!note.imagePath || !isServerImagePath(note.imagePath)) continue;
+    if (!note.imagePath || !syncIpc.isServerImagePath(note.imagePath)) continue;
 
     // 🔧 修复前先保存服务端路径到 serverImagePath，确保同步推送时不丢失
     if (!note.serverImagePath) {
@@ -1775,7 +2010,7 @@ function _fixCorruptedImagePaths() {
 
     // 服务端路径格式: u-admin-001/timestamp_hash.png
     // 本地缓存路径: images/sync_timestamp_hash.png
-    const localFilename = serverPathToLocalFilename(note.imagePath);
+    const localFilename = syncIpc.serverPathToLocalFilename(note.imagePath);
     const syncCachePath = path.join(imagesDir, localFilename);
 
     if (fs.existsSync(syncCachePath)) {
@@ -1842,7 +2077,7 @@ async function saveClipboardImage(pngBuffer, imageHash, meta) {
 
     if (authState.isLoggedIn && authState.token) {
       try {
-        const uploadResult = await uploadNoteImage(filePath);
+        const uploadResult = await syncIpc.uploadNoteImage(filePath);
         if (uploadResult.ok && uploadResult.uploaded?.length > 0) {
           const imgInfo = uploadResult.uploaded[0];
           serverImagePath = imgInfo.server_path;
@@ -1890,6 +2125,8 @@ async function saveClipboardImage(pngBuffer, imageHash, meta) {
           imagePath: localImagePath          // 前端显示用本地路径
         });
       }
+      // 桌面宠物：剪贴板图片自动记录 → 轻开心（不回显内容，不依赖主窗口存在）
+      petHappy('note-auto', '已自动记下一条');
 
       // 5. 触发同步推送（始终推送笔记元数据，imagePath 只用服务端路径）
       try {
@@ -1979,21 +2216,11 @@ function incrementAICallCount() {
   setSetting(AI_CALLS_KEY, (count + 1).toString());
 }
 
-// 简单的哈希函数（保留兼容，但标记为废弃）
-// 实际使用 clipboard/hashUtils 中的 getClipboardHash
-String.prototype.hashCode = function() {
-  let hash = 0;
-  for (let i = 0; i < this.length; i++) {
-    const char = this.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return hash.toString();
-};
-
 // 简单的设置存储（使用文件）
 let settingsCache = {};
 const settingsPath = path.join(app.getPath('userData'), 'settings.json');
+// 本地账号库（与 settings.json 分离，含口令哈希，仅当功能开关打开时使用）
+const localAuthStore = createLocalAuthStore(path.join(app.getPath('userData'), 'local-users.json'));
 
 function loadSettings() {
   try {
@@ -2029,10 +2256,158 @@ function deleteSetting(key) {
   saveSettings();
 }
 
+// 预置配置版本：build/app-config.json 的 seedSettings 仅在首次（或版本升级）时补入，
+// 且只填补缺失键，绝不覆盖用户后续在设置里的修改
+const CONFIG_SEED_VERSION = 3;
+
+function loadBundledSeedSettings() {
+  const out = {};
+  try {
+    const candidates = app.isPackaged
+      ? [path.join(process.resourcesPath, 'app-config.json')]
+      : [path.join(__dirname, 'build', 'app-config.json'), path.join(__dirname, 'app-config.json')];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        const cfg = JSON.parse(fs.readFileSync(c, 'utf8'));
+        if (cfg && cfg.seedSettings && typeof cfg.seedSettings === 'object') {
+          Object.assign(out, cfg.seedSettings);
+        }
+        break;
+      }
+    }
+  } catch (e) {
+    console.error('[Settings] Seed defaults load error:', e.message);
+  }
+  return out;
+}
+
+function applyBundledSeedSettings() {
+  const SEED_KEY = '_config_seed_version';
+  const prevVersion = parseInt(getSetting(SEED_KEY)) || 0;
+  if (prevVersion >= CONFIG_SEED_VERSION) return 0;
+  const seeds = loadBundledSeedSettings();
+  let applied = 0;
+  for (const [k, v] of Object.entries(seeds)) {
+    if (getSetting(k) === undefined) { setSetting(k, v); applied++; }
+  }
+  // v3 迁移：出厂默认 provider 由 gemini-gateway 改为火山 AgentPlan。
+  // 仅在用户从未改动过时（provider 与 key 归属仍是旧出厂默认）切换，避免覆盖用户主动选择。
+  if (prevVersion > 0 && prevVersion < 3
+      && getSetting('dsh_provider') === 'gemini-gateway'
+      && getSetting('dsh_api_key_provider') === 'gemini-gateway') {
+    setSetting('dsh_provider', seeds.dsh_provider || 'volcano-ark');
+    setSetting('dsh_api_key', seeds.dsh_api_key || '');
+    setSetting('dsh_api_key_provider', 'volcano-ark');
+    setSetting('dsh_model', seeds.dsh_model || 'doubao-seed-2.1-turbo');
+    applied++;
+  }
+  setSetting(SEED_KEY, CONFIG_SEED_VERSION);
+  // 记录 DSH key 归属的 provider（一次性迁移）：切换 provider 时不再误用其他 provider 的 key
+  if (getSetting('dsh_api_key') && getSetting('dsh_api_key_provider') === undefined) {
+    setSetting('dsh_api_key_provider', getSetting('dsh_provider') || DEFAULT_DSH_CONFIG.provider);
+  }
+  if (applied) console.log('[Settings] Seeded bundled ASR/LLM defaults:', applied, 'keys');
+  return applied;
+}
+
 // 设置AI每日调用限制
 function setAIDailyLimit(limit) {
   AI_DAILY_LIMIT = limit;
   console.log('[AI] Daily limit set to:', limit);
+}
+
+/**
+ * Laya 标签插件（可插拔）
+ * 在 LLM 判定完记忆信息后异步调用 Laya 服务打标签，不通不报错直接跳过
+ */
+const LAYA_SERVICE = "http://127.0.0.1:8765";
+const LAYA_TIMEOUT_MS = 5000;
+
+async function layaTagContent(content, noteId) {
+  try {
+    const response = await fetch(`${LAYA_SERVICE}/api/judge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+      signal: AbortSignal.timeout(LAYA_TIMEOUT_MS)
+    });
+
+    if (!response.ok) {
+      console.warn('[Laya] HTTP error:', response.status, response.statusText);
+      return null;
+    }
+
+    const data = await response.json();
+    const answers = data.result?.answers;
+
+    if (!answers) {
+      console.warn('[Laya] Unexpected response format - missing result.answers');
+      return null;
+    }
+
+    console.log('[Laya] Tagging result:', JSON.stringify({
+      should_save_noul: answers.should_save?.noul,
+      category: answers.category?.choice,
+      latency_ms: data.latency_ms,
+    }));
+
+    // 将 Laya 标签附加到笔记的 analysis 中
+    const layaMeta = {
+      should_save_noul: answers.should_save?.noul ?? null,
+      should_save_confidence: answers.should_save?.confidence ?? null,
+      category_choice: answers.category?.choice ?? null,
+      category_confidence: answers.category?.confidence ?? null,
+      category_probabilities: answers.category?.probabilities ?? null,
+      latency_ms: data.latency_ms ?? null,
+      tagged_at: new Date().toISOString(),
+    };
+
+    // 审计日志：记录 Laya 打标签结果
+    if (auditLogger) {
+      auditLogger.log({
+        module: 'clipboard_laya',
+        action: 'tagging_success',
+        input: { note_id: noteId, content_preview: content.substring(0, 80) },
+        output: {
+          should_save_noul: layaMeta.should_save_noul,
+          category_choice: layaMeta.category_choice,
+          category_confidence: layaMeta.category_confidence,
+          latency_ms: layaMeta.latency_ms,
+        },
+        source: 'clipboard_laya',
+      });
+    }
+
+    // 通知前端更新 Laya 标签
+    if (mainWindow && !mainWindow.isDestroyed() && noteId) {
+      mainWindow.webContents.send('laya-tagging-complete', {
+        noteId,
+        laya: layaMeta,
+      });
+    }
+
+    return layaMeta;
+  } catch (err) {
+    const errMsg = err.name === 'TimeoutError' || err.name === 'AbortError'
+      ? `Timeout after ${LAYA_TIMEOUT_MS}ms`
+      : err.code === 'ECONNREFUSED' || err.message?.includes('fetch')
+        ? `Service unreachable (${LAYA_SERVICE})`
+        : err.message;
+    console.warn('[Laya]', errMsg, '— skipping');
+
+    // 审计日志：记录 Laya 跳过
+    if (auditLogger) {
+      auditLogger.log({
+        module: 'clipboard_laya',
+        action: 'tagging_skip',
+        input: { note_id: noteId, content_preview: content?.substring(0, 80) },
+        output: { error: errMsg },
+        source: 'clipboard_laya',
+      });
+    }
+
+    return null;
+  }
 }
 
 /**
@@ -2098,6 +2473,8 @@ async function analyzeClipboardText(text) {
     return;
   }
   
+  // 标记本轮内容是否真正处理完成（临时跳过时置 false，保留稍后自动重试）
+  let markProcessed = true;
   try {
     console.log(`[AI] 🔍 开始分析剪贴板内容 (${text.length}字)...`);
     _sendLog(`[AI] 🔍 开始分析剪贴板内容 (${text.length}字)...`);
@@ -2157,19 +2534,23 @@ async function analyzeClipboardText(text) {
     
     // 3. 检查AI调用次数限制
     if (!canMakeAICall()) {
+      const limitReason = '每日AI调用次数已达上限';
       console.log('[AI] Daily limit reached, skipping analysis');
-      _sendLog('[AI] ⛔ 每日AI调用次数已达上限');
-      // 保存到记事本
-      if (notebook) {
-        notebook.addNote({
-          content: text,
-          category: 'general',
-          analyzed: false,
-          analysis: {
-            reason: '每日调用次数已达上限'
-          }
-        }); // addNote 自动去重，返回 null 表示重复
+      _sendLog('[AI] ⛔ ' + limitReason);
+      // 额度用尽时不写入记事本：未经 AI 分类/SMART 门控的原文入库会污染分类与内容，
+      // 仅标记延后，待额度恢复（如跨天）后重新走完整分析流程
+      markProcessed = false;
+      if (auditLogger) {
+        try {
+          auditLogger.record({
+            module: 'clipboard_analysis',
+            input: { userPrompt: text.substring(0, 200) },
+            output: { status: 'deferred' },
+            error: limitReason,
+          });
+        } catch (_) {}
       }
+      enqueueDeferredClipboard(text, limitReason);
       return;
     }
     
@@ -2212,13 +2593,15 @@ async function analyzeClipboardText(text) {
     
     // 构建 system prompt，注入动态数据
     _sendLog('[AI] 🔧 构建 system prompt...');
+    // 计时起点：split 与单体模式共享（trace latency 用）
+    const analysisStartTs = Date.now();
     
     // v3.1: 优先使用拆分式 Prompt（Level 1 分类 → Level 2 并行提取）
     const useSplitPrompt = getSetting('clipboard_split_prompt_enabled') !== false; // 默认开启
     if (useSplitPrompt) {
       _sendLog('[AI] 🔀 使用拆分式 Prompt (L1→L2)');
       const splitResult = await analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, preResult);
-      
+
       if (splitResult === null) {
         // 降级为单体 Prompt
         _sendLog('[AI] ⚠️ 拆分模式降级，使用单体 Prompt');
@@ -2271,7 +2654,6 @@ async function analyzeClipboardText(text) {
     });
     
     // 记录 AI 调用 trace
-    const analysisStartTs = Date.now();
     if (feedbackLogger) {
       feedbackLogger.recordTrace({
         trace_id: traceId, ts: new Date(analysisStartTs).toISOString(),
@@ -2307,6 +2689,9 @@ async function analyzeClipboardText(text) {
           importance: 'low'
         });
       }
+      // 接口异常为临时原因：失败调用已由 callAI 写入审计；标记延后并稍后自动重试
+      markProcessed = false;
+      enqueueDeferredClipboard(text, `API调用失败: ${response.status}`);
       return;
     }
 
@@ -2365,13 +2750,23 @@ async function analyzeClipboardText(text) {
         }
         return;
       }
-    } // end if (!_skipOriginalFlow)
+    } // end if (data.choices)
+    } // end if (!_skipOriginalFlow) —— 以下保存尾为 split/单体共享
       
       // 保存到记事本 —— 仅保存有效信息（闲聊/无效内容不入记事本）
       // 动态匹配分类：优先使用 AI 返回的 category，再根据 tags 匹配
       let result = analysisResult; // 兼容拆分模式和单体模式
       let noteCategory = result.category || null; // AI 直接返回的 category key
-      
+
+      // AI 返回的分类必须是默认分类或用户自定义分类，否则忽略并回退到标签映射
+      // （避免未知 key / 幻觉分类写坏 category 字段，前端无法显示对应标签）
+      if (noteCategory) {
+        const customCats = notebook ? notebook.getCustomCategories() : {};
+        if (!DEFAULT_NOTE_CATEGORIES.includes(noteCategory) && !customCats[noteCategory]) {
+          noteCategory = null;
+        }
+      }
+
       if (!noteCategory) {
         if (result.is_task) {
           noteCategory = 'task';
@@ -2387,9 +2782,10 @@ async function analyzeClipboardText(text) {
               break;
             }
           }
-          // 默认分类映射
+          // 默认分类映射（产品知识优先：产品/技术/方案/测试/模型类内容归入 product）
           if (!noteCategory) {
             const defaultMapping = {
+              '产品': 'product', '技术': 'product', '模型': 'product', '方案': 'product', '测试': 'product', '算法': 'product',
               '问题': 'feedback', '反馈': 'feedback', 'bug': 'feedback', '报错': 'feedback',
               '会议': 'meeting', '讨论': 'meeting',
               '想法': 'idea', '创意': 'idea', '设计': 'idea',
@@ -2450,7 +2846,36 @@ async function analyzeClipboardText(text) {
 
       // 仅有效信息保存到记事本
       let savedNoteId = null;
-      if (result.is_valid_info && notebook) {
+      // 本地底线：任何零碎/纯词组/菜单导航即使被 AI 标为有效也不写入记事本
+      if (result.is_valid_info && !passesAdmissionBasics(optimizedText)) {
+        result.is_valid_info = false;
+        console.log('[Notebook] 本地底线拦截零碎内容，不保存:', optimizedText.substring(0, 30));
+        _sendLog('[AI] 🧹 本地底线拦截零碎内容，不写入记事本');
+      }
+      // 记事本准入门（v3.5）：
+      // 1) 待办任务不写入记事本（直接进待办日历，前端弹窗→自动入待办）
+      // 2) SMART 未评估或 smart_insufficient / 有效字数 <200 / AI 判定 note_eligible≠true → 不写入
+      //    （fail-closed：smart_level 缺失也视为未通过，避免零散内容漏进记事本）
+      let noteBlocked = false;
+      let noteBlockReason = '';
+      if (result.is_valid_info && result.is_task) {
+        noteBlocked = true;
+        noteBlockReason = '待办任务直接进入待办日历，不写入记事本';
+        console.log('[Notebook] Skip note: task goes to task calendar only');
+      } else if (result.is_valid_info && !['smart_full', 'smart_partial'].includes(result.smart_level)) {
+        noteBlocked = true;
+        noteBlockReason = `未通过 SMART 完整性判定（${result.smart_level || '未评估'}），不写入记事本`;
+      } else if (result.is_valid_info && !passesNoteLengthGate(optimizedText)) {
+        noteBlocked = true;
+        noteBlockReason = `有效内容不足${NOTE_MIN_LENGTH}字（当前${getMeaningfulCharCount(optimizedText)}字），不写入记事本`;
+      } else if (result.is_valid_info && result.note_eligible !== true) {
+        noteBlocked = true;
+        noteBlockReason = `AI 判定不满足记事本准入：${result.note_reject_reason || '内容不完整'}`;
+      }
+      if (noteBlocked) {
+        _sendLog('[AI] 📕 ' + noteBlockReason);
+      }
+      if (result.is_valid_info && !noteBlocked && notebook) {
         // SMART 标签：根据 smart_level 添加对应标签
         const smartTags = [];
         if (result.smart_level === 'smart_full') {
@@ -2462,9 +2887,14 @@ async function analyzeClipboardText(text) {
         }
 
         const noteData = {
-          content: optimizedText,
+          // 优先使用 AI 按 SMART 改写后的完整正文；缺失或异常短时回退到原文
+          content: (typeof result.note_content === 'string' &&
+                    result.note_content.trim().length >= NOTE_MIN_LENGTH)
+            ? result.note_content.trim()
+            : optimizedText,
           // 使用 AI 提炼的标题，而非原文截断
           title: result.title || null,
+          aiSummary: result.ai_summary || null, // AI 提炼的内容摘要
           category: noteCategory,
           tags: [...(result.tags || []), ...smartTags],
           analyzed: true,
@@ -2502,10 +2932,12 @@ async function analyzeClipboardText(text) {
             title: result.title || text.substring(0, 30)
           });
         }
+        // 桌面宠物：剪贴板文本自动记录 → 轻开心（不回显内容，不依赖主窗口存在）
+        petHappy('note-auto', '已自动记下一条');
 
         // 知识萃取：异步提取知识原子（不阻塞主流程）
         if (knowledgeStore && savedNoteId) {
-          extractKnowledgeAtoms(optimizedText, savedNoteId, result.tags).catch(err => {
+          knowledgeIpc.extractKnowledgeAtoms(optimizedText, savedNoteId, result.tags).catch(err => {
             console.error('[Knowledge] Atom extraction error:', err);
           });
         }
@@ -2513,7 +2945,7 @@ async function analyzeClipboardText(text) {
         // 🔧 v3.2: 剪贴板任务自动匹配专家 Agent
         if (result.is_task && savedNoteId && getSetting('clipboard_expert_auto_process') !== false) {
           try {
-            const matchResult = await _matchExpertForTask({
+            const matchResult = await expertsIpc.matchExpertForTask({
               title: result.title || text.substring(0, 30),
               description: result.description || optimizedText,
               tags: result.tags || [],
@@ -2560,7 +2992,7 @@ async function analyzeClipboardText(text) {
           }
         }
       } else {
-        console.log('[Notebook] Skipped: not valid info -', result.reason);
+        console.log('[Notebook] Skipped note:', noteBlocked ? noteBlockReason : result.reason);
       }
       
       // 提取结构化记忆（只保存提炼后的有效信息）
@@ -2672,6 +3104,26 @@ async function analyzeClipboardText(text) {
         }
       }
       
+      // === Laya 标签（可插拔）：异步调用 Laya 打标签，不阻塞主流程 ===
+      if (savedNoteId && getSetting('laya_tagging_enabled') !== false) {
+        layaTagContent(optimizedText || text, savedNoteId).then(layaMeta => {
+          if (layaMeta && notebook && savedNoteId) {
+            try {
+              const savedNote = notebook.getNoteById ? notebook.getNoteById(savedNoteId) : null;
+              if (savedNote) {
+                savedNote.laya = layaMeta;
+                if (typeof notebook.saveNotes === 'function') notebook.saveNotes();
+                console.log('[Laya] Tags saved to note:', savedNoteId);
+              }
+            } catch (e) {
+              console.warn('[Laya] Failed to persist tags to note:', e.message);
+            }
+          }
+        }).catch(err => {
+          console.warn('[Laya] Non-blocking tagging error:', err.message);
+        });
+      }
+      
       // 知识推荐：由 AI 判断是否需要推荐（替代原 regex 分类）
       const needsRecommendation = result.needs_recommendation || false;
       const recommendationIntent = result.recommendation_intent || null;
@@ -2711,7 +3163,10 @@ async function analyzeClipboardText(text) {
         });
       }
 
-      if (result.is_task && confidence >= FILTER_CONFIG.confidenceThreshold) {
+      if (result.taskPopupEmitted) {
+        // split 模式：待办弹窗已在 L2 任务提取完成时提前发送，此处不重复弹
+        console.log('[AI] Task popup already emitted early after task extraction, skip duplicate.');
+      } else if (result.is_task && confidence >= FILTER_CONFIG.confidenceThreshold) {
         // 高置信度：自动弹出建议
         console.log('[AI] High confidence task detected:', result.title, 'confidence:', confidence);
         _sendLog(`[AI] ✅ 高置信度待办! title="${result.title}" confidence=${confidence} (阈值=${FILTER_CONFIG.confidenceThreshold})`);
@@ -2762,16 +3217,18 @@ async function analyzeClipboardText(text) {
       } else {
         console.log('[Knowledge] No recommendation needed. needs_recommendation:', needsRecommendation, 'intent:', recommendationIntent);
       }
-    }
   } catch (error) {
     console.error('[AI] ❌ 分析失败:', error);
     _sendLog(`[AI] ❌ 分析失败: ${error.message}\n${error.stack?.substring(0, 200)}`);
+    // 异常（多为网络等临时原因）：标记延后并稍后自动重试
+    markProcessed = false;
+    enqueueDeferredClipboard(text, `分析异常: ${error.message}`);
   } finally {
     console.log('[AI] ✅ 分析流程结束');
     _sendLog('[AI] ✅ 分析流程结束');
-    // 通知 Scheduler 分析完成，处理待重试队列
+    // 通知 Scheduler 本轮完成（按是否真正处理完决定是否标记哈希），并处理待重试队列
     const scheduler = getScheduler();
-    if (scheduler) scheduler.onAnalysisComplete();
+    if (scheduler) scheduler.onAnalysisComplete(markProcessed);
   }
 }
 
@@ -2885,69 +3342,112 @@ function validateTimeSemantic(rawTime, isoDate) {
   return date.toISOString();
 }
 
-function addToCalendar(task) {
-  const startDate = new Date(task.dueDate);
-  startDate.setHours(startDate.getHours() - (task.estimatedDuration / 60));
-  const endDate = new Date(task.dueDate);
+// 转义 AppleScript 字符串字面量特殊字符（反斜杠 → 双引号 → 换行）
+function escapeAppleScript(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '')
+    .replace(/\n/g, '\\n');
+}
 
-  const startStr = startDate.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-  const endStr = endDate.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-
-  const script = `
-tell application "Calendar"
-  if not (exists calendar "TaskFlow") then
-    make new calendar with properties {name:"TaskFlow"}
-  end if
-  tell calendar "TaskFlow"
-    make new event at end of events with properties ¬
-      {summary:"${task.title}", ¬
-       start date:date "${startStr}", ¬
-       end date:date "${endStr}", ¬
-       description:"${task.description || '预估时长: ' + task.estimatedDuration + '分钟'}"}
-  end tell
-end tell
-`;
-
-  exec(`osascript -e '${script.replace(/'/g, "'\\''")}'`, (error) => {
-    if (error) {
-      console.error('添加到日历失败:', error);
+// 以 execFile 方式执行 AppleScript（不走 shell，避免引号注入/转义问题），返回 Promise
+function runAppleScript(script) {
+  return new Promise((resolve) => {
+    try {
+      const { execFile } = require('child_process');
+      execFile('/usr/bin/osascript', ['-e', script], { timeout: 30000 }, (error, stdout, stderr) => {
+        if (error) {
+          resolve({ ok: false, error: (stderr || error.message || String(error)).trim() });
+        } else {
+          resolve({ ok: true, stdout: (stdout || '').trim() });
+        }
+      });
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
     }
   });
 }
 
-function removeFromCalendar(taskTitle) {
-  if (!taskTitle) return;
-  // 删除 TaskFlow 日历中标题匹配的事件
-  const script = `
-tell application "Calendar"
-  if exists calendar "TaskFlow" then
-    tell calendar "TaskFlow"
-      set eventsToDelete to every event whose summary is "${taskTitle.replace(/"/g, '\\"')}"
-      repeat with evt in eventsToDelete
-        delete evt
-      end repeat
-    end tell
-  end if
-end tell
-`;
-  exec(`osascript -e '${script.replace(/'/g, "'\\''")}'`, (error) => {
-    if (error) {
-      console.error('[Calendar] 删除日历事件失败:', error);
-    } else {
-      console.log('[Calendar] 已删除日历事件:', taskTitle);
+// 本地日期格式化为 AppleScript 可解析的 "YYYY/MM/DD HH:mm"（本地时区）
+function formatAppleScriptDate(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// 判断是否为系统权限拒绝（TCC 自动化/日历权限，常见 -10004 权限违例）
+function isCalendarPermissionError(msg) {
+  return /-10004|权限|privilege|not authorized|not allowed|AppleEvent|automation/i.test(String(msg || ''));
+}
+
+// 返回 { success, error?, permissionDenied? }，供 IPC/前端感知真实结果
+function addToCalendar(task) {
+  if (!task || !task.dueDate) {
+    return Promise.resolve({ success: false, error: '缺少截止时间，无法加入日历' });
+  }
+  const due = new Date(task.dueDate);
+  if (isNaN(due.getTime())) {
+    return Promise.resolve({ success: false, error: '截止时间格式无效' });
+  }
+
+  const durationMin = parseInt(task.estimatedDuration, 10) || 60;
+  const startDate = new Date(due.getTime() - durationMin * 60000);
+  const endDate = due;
+  const startStr = formatAppleScriptDate(startDate);
+  const endStr = formatAppleScriptDate(endDate);
+
+  const title = escapeAppleScript(task.title || '未命名任务');
+  const desc = escapeAppleScript(task.description || `预估时长: ${durationMin}分钟`);
+
+  const script = [
+    'tell application "Calendar"',
+    '  if not (exists calendar "TaskFlow") then',
+    '    make new calendar with properties {name:"TaskFlow"}',
+    '  end if',
+    '  tell calendar "TaskFlow"',
+    '    make new event at end of events with properties ¬',
+    `      {summary:"${title}", ¬`,
+    `       start date:date "${startStr}", ¬`,
+    `       end date:date "${endStr}", ¬`,
+    `       description:"${desc}"}`,
+    '  end tell',
+    'end tell',
+  ].join('\n');
+
+  return runAppleScript(script).then((r) => {
+    if (r.ok) {
+      console.log('[Calendar] 已添加日历事件:', task.title, startStr, '-', endStr);
+      return { success: true };
     }
+    console.error('[Calendar] 添加日历事件失败:', r.error);
+    return { success: false, error: r.error, permissionDenied: isCalendarPermissionError(r.error) };
+  });
+}
+
+function removeFromCalendar(taskTitle) {
+  if (!taskTitle) return Promise.resolve({ success: false, error: 'empty title' });
+  // 删除 TaskFlow 日历中标题匹配的事件
+  const title = escapeAppleScript(taskTitle);
+  const script = [
+    'tell application "Calendar"',
+    '  if exists calendar "TaskFlow" then',
+    '    tell calendar "TaskFlow"',
+    `      set eventsToDelete to every event whose summary is "${title}"`,
+    '      repeat with evt in eventsToDelete',
+    '        delete evt',
+    '      end repeat',
+    '    end tell',
+    '  end if',
+    'end tell',
+  ].join('\n');
+
+  return runAppleScript(script).then((r) => {
+    if (r.ok) {
+      console.log('[Calendar] 已删除日历事件:', taskTitle);
+      return { success: true };
+    }
+    console.error('[Calendar] 删除日历事件失败:', r.error);
+    return { success: false, error: r.error };
   });
 }
 
@@ -3022,8 +3522,9 @@ ipcMain.handle('analyze-task', async (event, text) => {
     
     const data = await response.json();
     if (data.choices && data.choices[0] && data.choices[0].message) {
-      let result = JSON.parse(data.choices[0].message.content);
-      
+      // 兼容模型用 ```json 代码围栏包裹、或在 JSON 前后夹带说明文字的情况
+      let result = _extractJson(data.choices[0].message.content);
+
       return {
         success: true,
         task: {
@@ -3380,17 +3881,34 @@ ${feedback}
 });
 
 ipcMain.handle('add-to-calendar', async (event, task) => {
-  addToCalendar(task);
-  return { success: true };
+  try {
+    return await addToCalendar(task);
+  } catch (e) {
+    console.error('[Calendar] add-to-calendar 异常:', e);
+    return { success: false, error: e.message };
+  }
 });
 
 ipcMain.handle('remove-from-calendar', async (event, taskTitle) => {
-  removeFromCalendar(taskTitle);
-  return { success: true };
+  try {
+    return await removeFromCalendar(taskTitle);
+  } catch (e) {
+    console.error('[Calendar] remove-from-calendar 异常:', e);
+    return { success: false, error: e.message };
+  }
 });
 
 ipcMain.handle('show-notification', async (event, title, body) => {
   showNotification(title, body);
+  // 桌面宠物只读订阅：白名单识别日历/到期提醒与番茄钟完成（不读正文，只取短标题）
+  try {
+    const text = `${title || ''} ${body || ''}`;
+    if (/到期|逾期|即将|日历|提醒/.test(text)) {
+      petNotify('reminder', String(title || '有一条提醒'));
+    } else if (/番茄钟/.test(text) && /完成/.test(text)) {
+      petHappy('pomodoro-complete', '番茄钟完成，休息一下吧');
+    }
+  } catch (_) {}
   return { success: true };
 });
 
@@ -3533,6 +4051,8 @@ ipcMain.handle('set-api-config', async (event, config) => {
   if (config.highvolModel !== undefined) {
     setSetting('highvol_model', config.highvolModel || '');
   }
+  // LLM 配置是 dsh key/model/baseURL 的退阶来源：保存后同步重启 dsh 运行态（防抖）
+  await dshConfigSync.applyConfigChange();
   return { success: true };
 });
 
@@ -4266,363 +4786,6 @@ ipcMain.handle('connector:toggle', async (event, { id, enabled }) => {
   return { success: true };
 });
 
-// ============ Skill 管理（v2.7 CC 模式）============
-
-// Skill 存储目录
-function getSkillsDir() {
-  const dir = path.join(app.getPath('userData'), 'cc-skills');
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-// 上传 Skill（通过文件路径，避免 IPC 大小限制）
-ipcMain.handle('skill:upload', async (event, { filePath }) => {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) {
-      return { success: false, error: '文件不存在' };
-    }
-    const fileName = path.basename(filePath);
-    if (!fileName.endsWith('.zip')) {
-      return { success: false, error: '请上传 .zip 格式的 Skill 包' };
-    }
-
-    const skillsDir = getSkillsDir();
-    const skillName = fileName.replace(/\.zip$/i, '');
-    const skillDir = path.join(skillsDir, skillName);
-    if (!fs.existsSync(skillDir)) fs.mkdirSync(skillDir, { recursive: true });
-
-    // 复制 zip 文件到 skills 目录
-    const zipPath = path.join(skillsDir, fileName);
-    fs.copyFileSync(filePath, zipPath);
-
-    // 解压（macOS/Linux 用系统 unzip，异步避免阻塞主进程）
-    try {
-      await _execAsync(`unzip -o "${zipPath}" -d "${skillDir}"`, { timeout: 30000 });
-    } catch (e) {
-      console.warn('[Skill] unzip failed, keeping zip file:', e.message);
-    }
-
-    // 删除 zip 文件
-    try { fs.unlinkSync(zipPath); } catch (_) {}
-
-    // 读取 skill 描述（如果有 SKILL.md）
-    let description = '';
-    const skillMdPath = path.join(skillDir, 'SKILL.md');
-    if (fs.existsSync(skillMdPath)) {
-      const content = fs.readFileSync(skillMdPath, 'utf-8');
-      description = content.split('\n\n')[0].substring(0, 200);
-    }
-
-    console.log(`[Skill] Uploaded: ${skillName}`);
-    return { success: true, name: skillName, description, path: skillDir };
-  } catch (e) {
-    console.error('[Skill] Upload error:', e);
-    return { success: false, error: e.message };
-  }
-});
-
-// 获取已上传但未安装到 CC 的 skill 列表
-// 已安装 = skill 目录在 cc-workspace/.claude/skills/ 中存在链接/副本
-ipcMain.handle('skill:list-with-status', async (event, { ccWorkdir }) => {
-  try {
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir || '';
-    const installedDir = path.join(workdir, '.claude', 'skills');
-
-    // 1. 读取上传的 skills（来自 userData/cc-skills/）
-    const skillsDir = getSkillsDir();
-    let skills = [];
-    if (fs.existsSync(skillsDir)) {
-      const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          const skillPath = path.join(skillsDir, entry.name);
-          let description = '';
-          const skillMdPath = path.join(skillPath, 'SKILL.md');
-          if (fs.existsSync(skillMdPath)) {
-            try {
-              const content = fs.readFileSync(skillMdPath, 'utf-8');
-              description = content.split('\n\n')[0].substring(0, 200);
-            } catch (_) {}
-          }
-          skills.push({ name: entry.name, path: skillPath, description, source: 'upload' });
-        }
-      }
-    }
-
-    // 检查每个 skill 是否已安装
-    const skillsWithStatus = skills.map(s => {
-      const installedPath = path.join(installedDir, s.name);
-      const installed = fs.existsSync(installedPath);
-      return { ...s, installed };
-    });
-
-    // 2. 读取 SkillHub 安装的 skills（来自 ccWorkdir/.claude/skills/ 中非上传来源的）
-    const uploadedNames = new Set(skills.map(s => s.name));
-    if (fs.existsSync(installedDir)) {
-      const installedEntries = fs.readdirSync(installedDir, { withFileTypes: true });
-      for (const entry of installedEntries) {
-        if (!entry.isDirectory()) continue;
-        // 跳过已在上传列表中的（避免重复）
-        if (uploadedNames.has(entry.name)) continue;
-
-        const skillPath = path.join(installedDir, entry.name);
-        let description = '';
-        // 尝试读取 SKILL.md
-        const skillMdPath = path.join(skillPath, 'SKILL.md');
-        if (fs.existsSync(skillMdPath)) {
-          try {
-            const content = fs.readFileSync(skillMdPath, 'utf-8');
-            description = content.split('\n\n')[0].substring(0, 200);
-          } catch (_) {}
-        }
-        // 如果没有 SKILL.md，尝试读取 CLAUDE.md 或 README.md
-        if (!description) {
-          for (const readme of ['CLAUDE.md', 'README.md', 'readme.md']) {
-            const readmePath = path.join(skillPath, readme);
-            if (fs.existsSync(readmePath)) {
-              try {
-                const content = fs.readFileSync(readmePath, 'utf-8');
-                description = content.split('\n\n')[0].substring(0, 200);
-              } catch (_) {}
-              break;
-            }
-          }
-        }
-        // 判断来源：通过 lstat 检查是否为符号链接
-        const isSymlink = fs.lstatSync(skillPath).isSymbolicLink();
-        skillsWithStatus.push({
-          name: entry.name,
-          path: skillPath,
-          description: description || 'CC 工作目录安装',
-          source: isSymlink ? 'symlink' : 'cc-workdir',
-          installed: true
-        });
-      }
-    }
-
-    return { success: true, skills: skillsWithStatus };
-  } catch (e) {
-    return { success: false, error: e.message, skills: [] };
-  }
-});
-
-// 安装 skill 到 CC 工作目录（创建 .claude/skills/ 链接）
-ipcMain.handle('skill:install-to-cc', async (event, { skillName, ccWorkdir }) => {
-  try {
-    const skillsDir = getSkillsDir();
-    const skillPath = path.join(skillsDir, skillName);
-    if (!fs.existsSync(skillPath)) {
-      return { success: false, error: 'Skill 不存在' };
-    }
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir;
-    const claudeSkillsDir = path.join(workdir, '.claude', 'skills');
-    fs.mkdirSync(claudeSkillsDir, { recursive: true });
-    const linkPath = path.join(claudeSkillsDir, skillName);
-    // 删除已存在的
-    try { fs.rmSync(linkPath, { recursive: true, force: true }); } catch (_) {}
-    // 优先软链接，失败则复制
-    try {
-      fs.symlinkSync(skillPath, linkPath);
-    } catch (e) {
-      fs.cpSync(skillPath, linkPath, { recursive: true });
-    }
-    console.log(`[Skill] Installed "${skillName}" to ${linkPath}`);
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 卸载 CC 工作目录中的 skill
-ipcMain.handle('skill:uninstall-from-cc', async (event, { skillName, ccWorkdir }) => {
-  try {
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir;
-    const linkPath = path.join(workdir, '.claude', 'skills', skillName);
-    if (fs.existsSync(linkPath)) {
-      fs.rmSync(linkPath, { recursive: true, force: true });
-    }
-    console.log(`[Skill] Uninstalled "${skillName}" from CC`);
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 列出所有 Skill
-ipcMain.handle('skill:list', async () => {
-  try {
-    const skillsDir = getSkillsDir();
-    const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
-    const skills = [];
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const skillPath = path.join(skillsDir, entry.name);
-        let description = '';
-        const skillMdPath = path.join(skillPath, 'SKILL.md');
-        if (fs.existsSync(skillMdPath)) {
-          try {
-            const content = fs.readFileSync(skillMdPath, 'utf-8');
-            description = content.split('\n\n')[0].substring(0, 200);
-          } catch (_) {}
-        }
-        skills.push({ name: entry.name, path: skillPath, description });
-      }
-    }
-    return { success: true, skills };
-  } catch (e) {
-    return { success: false, error: e.message, skills: [] };
-  }
-});
-
-// 删除 Skill
-ipcMain.handle('skill:delete', async (event, { name }) => {
-  try {
-    const skillsDir = getSkillsDir();
-    const skillPath = path.join(skillsDir, name);
-    if (!fs.existsSync(skillPath)) return { success: false, error: 'Skill 不存在' };
-    // 安全检查：确保路径在 skillsDir 内
-    if (!path.resolve(skillPath).startsWith(path.resolve(skillsDir))) {
-      return { success: false, error: '非法路径' };
-    }
-    fs.rmSync(skillPath, { recursive: true, force: true });
-    console.log(`[Skill] Deleted: ${name}`);
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 导入 CC 工作目录中的 Skill 到持久存储（userData/cc-skills/）
-ipcMain.handle('skill:import-from-workdir', async (event, { skillName, ccWorkdir }) => {
-  try {
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir || '';
-    const srcPath = path.join(workdir, '.claude', 'skills', skillName);
-    if (!fs.existsSync(srcPath)) {
-      return { success: false, error: 'Skill 在工作目录中不存在' };
-    }
-    const skillsDir = getSkillsDir();
-    const destPath = path.join(skillsDir, skillName);
-    // 如果已存在，先删除
-    if (fs.existsSync(destPath)) {
-      fs.rmSync(destPath, { recursive: true, force: true });
-    }
-    // 复制到持久存储
-    fs.cpSync(srcPath, destPath, { recursive: true });
-    console.log(`[Skill] Imported from workdir: ${skillName} → ${destPath}`);
-    return { success: true, destPath };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 从 CC 工作目录删除 Skill
-ipcMain.handle('skill:delete-from-workdir', async (event, { skillName, ccWorkdir }) => {
-  try {
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir || '';
-    const skillPath = path.join(workdir, '.claude', 'skills', skillName);
-    if (!fs.existsSync(skillPath)) return { success: false, error: 'Skill 不存在' };
-    // 安全检查：确保路径在 workdir/.claude/skills/ 内
-    const skillsDir = path.join(workdir, '.claude', 'skills');
-    if (!path.resolve(skillPath).startsWith(path.resolve(skillsDir))) {
-      return { success: false, error: '非法路径' };
-    }
-    fs.rmSync(skillPath, { recursive: true, force: true });
-    console.log(`[Skill] Deleted from workdir: ${skillName}`);
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 读取 Skill 详情（完整 SKILL.md + 文件列表 + 元数据解析）
-ipcMain.handle('skill:detail', async (event, { name, ccWorkdir }) => {
-  try {
-    const skillsDir = getSkillsDir();
-    let skillPath = path.join(skillsDir, name);
-    let source = 'upload';
-
-    // 如果在上传目录中找不到，尝试在 CC 工作目录中查找
-    if (!fs.existsSync(skillPath)) {
-      const workdir = ccWorkdir || getCCConfig().defaultWorkdir || '';
-      const workdirSkillPath = path.join(workdir, '.claude', 'skills', name);
-      if (fs.existsSync(workdirSkillPath)) {
-        skillPath = workdirSkillPath;
-        source = 'cc-workdir';
-      } else {
-        return { success: false, error: 'Skill 不存在' };
-      }
-    }
-
-    // 安全检查：确保路径在 skillsDir 或 workdir/.claude/skills/ 内
-    const isUploadPath = path.resolve(skillPath).startsWith(path.resolve(skillsDir));
-    const workdir = ccWorkdir || getCCConfig().defaultWorkdir || '';
-    const workdirSkillsDir = path.join(workdir, '.claude', 'skills');
-    const isWorkdirPath = path.resolve(skillPath).startsWith(path.resolve(workdirSkillsDir));
-    if (!isUploadPath && !isWorkdirPath) {
-      return { success: false, error: '非法路径' };
-    }
-
-    // 读取 SKILL.md 完整内容
-    let skillMdContent = '';
-    const skillMdPath = path.join(skillPath, 'SKILL.md');
-    if (fs.existsSync(skillMdPath)) {
-      skillMdContent = fs.readFileSync(skillMdPath, 'utf-8');
-    }
-
-    // 解析 SKILL.md frontmatter（YAML 头部）
-    let metadata = { name, description: '', version: '', author: '' };
-    if (skillMdContent) {
-      const fmMatch = skillMdContent.match(/^---\n([\s\S]*?)\n---/);
-      if (fmMatch) {
-        const yamlText = fmMatch[1];
-        // 简单 YAML 解析
-        for (const line of yamlText.split('\n')) {
-          const m = line.match(/^(\w+):\s*(.+)$/);
-          if (m) {
-            const key = m[1].trim();
-            const val = m[2].trim().replace(/^["']|["']$/g, '');
-            if (key === 'name' || key === 'description' || key === 'version' || key === 'author') {
-              metadata[key] = val;
-            }
-          }
-        }
-      }
-      // 如果没有 frontmatter，从第一段提取描述
-      if (!metadata.description) {
-        metadata.description = skillMdContent.split('\n\n')[0].replace(/^#\s*/, '').substring(0, 500);
-      }
-    }
-
-    // 列出 skill 目录中的文件
-    let files = [];
-    try {
-      const entries = fs.readdirSync(skillPath, { withFileTypes: true, recursive: false });
-      files = entries.map(e => ({
-        name: e.name,
-        type: e.isDirectory() ? 'dir' : 'file',
-      }));
-    } catch (_) {}
-
-    // 检查是否已安装到 CC 工作目录
-    const installedPath = path.join(workdir, '.claude', 'skills', name);
-    const installed = fs.existsSync(installedPath);
-
-    console.log(`[Skill] Detail: ${name} | source: ${source} | installed: ${installed}`);
-    return {
-      success: true,
-      name,
-      source,
-      installed,
-      path: skillPath,
-      skillMdContent,
-      metadata,
-      files,
-    };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
 // Agent Plan AFP 用量查询
 ipcMain.handle('ark:get-afp-usage', async (event, providerId) => {
   const pid = providerId || 'volcano_agent';
@@ -4653,140 +4816,6 @@ ipcMain.handle('ark:get-afp-usage', async (event, providerId) => {
     return { success: false, error: `HTTP ${resp.status}` };
   } catch (err) {
     return { success: false, error: err.message };
-  }
-});
-
-// ===== SkillHub 市场集成 =====
-const SKILLHUB_CLI = path.join(os.homedir(), '.local', 'bin', 'skillhub');
-const EXEC_ENV = { ...process.env, PATH: `/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:${process.env.PATH || ''}` };
-
-/** 异步执行 shell 命令（不阻塞 Electron 主进程） */
-function _execAsync(cmd, options = {}) {
-  const { exec } = require('child_process');
-  return new Promise((resolve, reject) => {
-    exec(cmd, {
-      encoding: 'utf-8',
-      env: EXEC_ENV,
-      ...options,
-    }, (err, stdout, stderr) => {
-      if (err) reject(err);
-      else resolve(stdout);
-    });
-  });
-}
-
-// 检查 SkillHub CLI 是否已安装
-ipcMain.handle('skillhub:check', async () => {
-  const installed = fs.existsSync(SKILLHUB_CLI);
-  return { installed, path: installed ? SKILLHUB_CLI : null };
-});
-
-// 安装 SkillHub CLI
-ipcMain.handle('skillhub:install-cli', async () => {
-  try {
-    const cmd = `curl -fsSL https://skillhub-1388575217.cos.ap-guangzhou.myqcloud.com/install/install.sh | bash -s -- --cli-only`;
-    await _execAsync(cmd, { timeout: 60000 });
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-/** 安全解析 JSON，处理 CLI 返回纯文本（如 "No skills found."）的情况 */
-function _safeJsonParse(output) {
-  const trimmed = output.trim();
-  if (!trimmed) return null;
-  // 尝试 JSON 解析
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    // 提取输出中可能包含的 JSON 块（CLI 可能混入日志）
-    const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try { return JSON.parse(jsonMatch[0]); } catch { /* fall through */ }
-    }
-    // 非纯文本时返回 null（调用方自行处理）
-    return null;
-  }
-}
-
-// 搜索 SkillHub 市场技能
-ipcMain.handle('skillhub:search', async (event, { query, limit = 20 }) => {
-  try {
-    const escapedQuery = query ? query.replace(/"/g, '\\"') : '';
-    const cmd = `"${SKILLHUB_CLI}" --skip-self-upgrade search --json --search-limit ${limit} ${escapedQuery ? `"${escapedQuery}"` : ''}`;
-    const output = await _execAsync(cmd, { timeout: 15000 });
-    const data = _safeJsonParse(output);
-    // CLI 在无结果时返回纯文本 "No skills found."，此时 data 为 null
-    if (!data) {
-      return { success: true, results: [], count: 0, query };
-    }
-    // 兼容两种格式：{ results: [...] } 或直接 [...]
-    const results = Array.isArray(data) ? data : (data.results || []);
-    return { success: true, results, count: data.count || results.length, query: data.query || query };
-  } catch (e) {
-    return { success: false, error: e.message, results: [] };
-  }
-});
-
-// 安装技能到指定目录
-ipcMain.handle('skillhub:install', async (event, { slug, targetDir }) => {
-  try {
-    fs.mkdirSync(targetDir, { recursive: true });
-    const escapedSlug = slug.replace(/"/g, '\\"');
-    const cmd = `"${SKILLHUB_CLI}" --skip-self-upgrade install --json --dir "${targetDir}" "${escapedSlug}"`;
-    const output = await _execAsync(cmd, { timeout: 60000 });
-    const data = _safeJsonParse(output);
-    if (!data) {
-      // 非 JSON 输出视为成功（CLI 可能输出纯文本确认信息）
-      return { success: true, targetDir, slug, name: slug, version: '' };
-    }
-    return { success: data.success !== false, targetDir: data.targetDir || targetDir, slug: data.slug || slug, name: data.name, version: data.version };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 列出指定目录中已安装的 SkillHub 技能
-ipcMain.handle('skillhub:list', async (event, { dir }) => {
-  try {
-    const cmd = `"${SKILLHUB_CLI}" --skip-self-upgrade list --dir "${dir}"`;
-    const output = await _execAsync(cmd, { timeout: 10000 });
-    const trimmed = output.trim();
-    if (!trimmed || trimmed.toLowerCase().includes('no skills')) {
-      return { success: true, skills: [] };
-    }
-    // 优先尝试 JSON 解析
-    const data = _safeJsonParse(trimmed);
-    if (data && Array.isArray(data)) {
-      return { success: true, skills: data.map(s => ({ slug: s.slug || s.name || '', version: s.version || '' })) };
-    }
-    if (data && data.skills && Array.isArray(data.skills)) {
-      return { success: true, skills: data.skills };
-    }
-    // 回退到纯文本行解析
-    const skills = trimmed.split('\n').filter(Boolean).map(line => {
-      const parts = line.trim().split(/\s+/);
-      const version = parts.length > 1 ? parts[parts.length - 1] : '';
-      const slug = parts.slice(0, parts.length > 1 ? -1 : undefined).join(' ');
-      return { slug, version };
-    });
-    return { success: true, skills };
-  } catch (e) {
-    return { success: false, error: e.message, skills: [] };
-  }
-});
-
-// 卸载 SkillHub 技能（删除目录）
-ipcMain.handle('skillhub:uninstall', async (event, { slug, targetDir }) => {
-  try {
-    const skillDir = path.join(targetDir, slug);
-    if (fs.existsSync(skillDir)) {
-      fs.rmSync(skillDir, { recursive: true, force: true });
-    }
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
   }
 });
 
@@ -5075,7 +5104,7 @@ ipcMain.handle('cc:invoke', async (event, { message, attachments, sessionId, sys
     if (!fs.existsSync(skillLinkPath)) {
       console.warn(`[CC] Skill "${skill}" not installed in workdir, auto-installing...`);
       // 自动安装（兼容用户未在 Skill 管理中点"安装到CC"的情况）
-      const skillsDir = getSkillsDir();
+      const skillsDir = skillIpc.getSkillsDir();
       const skillSrcPath = path.join(skillsDir, skill);
       if (fs.existsSync(skillSrcPath)) {
         const claudeSkillsDir = path.join(ccWorkdir, '.claude', 'skills');
@@ -5336,24 +5365,28 @@ ipcMain.handle('cc:invoke', async (event, { message, attachments, sessionId, sys
         });
       }
 
+      // 桌面宠物：等待用户授权 → asking（仅前台主对话，后台子任务不打扰）
+      if (!taskId) petAsking(true);
+
       // 等待渲染进程的响应（超时 120 秒自动拒绝）
       return new Promise((resolve) => {
         let settled = false;
+        const settleAsk = (val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (!taskId) petAsking(false);
+          resolve(val);
+        };
+
         const timeout = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            console.warn(`[CC] Permission request ${requestId} timed out`);
-            resolve({ behavior: 'deny', message: '权限请求超时（120秒未响应）' });
-          }
+          console.warn(`[CC] Permission request ${requestId} timed out`);
+          settleAsk({ behavior: 'deny', message: '权限请求超时（120秒未响应）' });
         }, 120000);
 
         // 监听 abort
         const onAbort = () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeout);
-            resolve({ behavior: 'deny', message: '操作已取消' });
-          }
+          settleAsk({ behavior: 'deny', message: '操作已取消' });
         };
         if (opts?.signal) {
           opts.signal.addEventListener('abort', onAbort, { once: true });
@@ -5362,8 +5395,6 @@ ipcMain.handle('cc:invoke', async (event, { message, attachments, sessionId, sys
         const channel = `cc:permission-response:${requestId}`;
         ipcMain.once(channel, (event, response) => {
           if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
           if (opts?.signal) {
             opts.signal.removeEventListener('abort', onAbort);
           }
@@ -5371,7 +5402,7 @@ ipcMain.handle('cc:invoke', async (event, { message, attachments, sessionId, sys
           if (response?.behavior === 'allow' && response?.alwaysAllow) {
             global._ccAllowedToolsCache.add(toolName);
           }
-          resolve(response?.behavior === 'allow'
+          settleAsk(response?.behavior === 'allow'
             ? { behavior: 'allow' }
             : { behavior: 'deny', message: response?.message || '用户拒绝了操作' }
           );
@@ -5792,27 +5823,712 @@ ipcMain.handle('cc:execute-command', async (event, { command, workdir }) => {
 
 // ============ DSH 模式（DeepSeek Harness，v4.0）============
 
-// DSH 默认配置
-const DEFAULT_DSH_CONFIG = {
-  apiKey: process.env.DEEPSEEK_API_KEY || '',
-  provider: 'deepseek-official',
-  model: 'deepseek-v4-flash',
+// DSH 默认配置 / provider 预设定义在 main-process/dsh/provider-presets.js（装配层仅注入）
+
+// 豆包搜索额度：火山引擎主账号每月 500 次免费（每月 1 日重置），超出后按量后付费。
+// Memora 按本应用调用计数，达到上限自动停用，避免产生付费调用。
+const BYTED_SEARCH_MONTHLY_LIMIT = 500;
+function dshSearchUsageKey() {
+  const d = new Date();
+  return `dsh_search_usage_${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+function getDshSearchUsage() {
+  return {
+    month: dshSearchUsageKey().replace('dsh_search_usage_', ''),
+    used: parseInt(getSetting(dshSearchUsageKey()) || '0', 10) || 0,
+    limit: BYTED_SEARCH_MONTHLY_LIMIT,
+  };
+}
+function incrDshSearchUsage() {
+  const used = (parseInt(getSetting(dshSearchUsageKey()) || '0', 10) || 0) + 1;
+  setSetting(dshSearchUsageKey(), used);
+  return used;
+}
+
+// 路由写入已迁至 main-process/dsh/provider-route.js（同时写 settings.yaml 与 profile patch）
+const dshProviderRoute = createProviderRoute({
+  presets: DSH_PROVIDER_PRESETS,
+  knownModels: ARK_AGENTPLAN_MODELS,
+  log: console,
+});
+
+/** 确保 dsh 当前 provider 路由在 settings.yaml 与各 profile 的 patch 中保持一致 */
+function ensureDshProviderRoute(dshHome, config) {
+  dshProviderRoute.ensureProviderRoute(dshHome, config);
+}
+
+/**
+ * 确保指定 profile 已安装 dsh-mcp-client 插件（缺失时同步安装，pnpm 在 PATH 时生效）。
+ * 安装失败只告警不阻塞：failOnStartupError=false 保证 dsh 照常启动。
+ * @param {string} dshHome
+ * @param {string} profile - profile 名（sdk / web）
+ */
+function ensureDshMcpClientPlugin(dshHome, profile) {
+  const profileName = profile || 'sdk';
+  const profileDir = path.join(dshHome, 'profiles', profileName);
+  const pluginDir = path.join(profileDir, 'node_modules', '@deepseek-ai', 'dsh-mcp-client');
+  if (fs.existsSync(path.join(pluginDir, 'package.json'))) return true;
+
+  // 必须使用 resolveDshBin()：打包后它优先返回 app.asar.unpacked 路径，
+  // 独立 Node 无法读取 app.asar 内的文件
+  const dshBin = resolveDshBin();
+  if (!dshBin) {
+    console.warn('[DSH] 未找到 dsh 可执行文件，跳过 mcp-client 插件安装');
+    return false;
+  }
+  const { command, extraEnv } = resolveNodeCommand();
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    const r = require('child_process').spawnSync(command, [dshBin, 'plugin', '--profile', profileName, 'add', '@deepseek-ai/dsh-mcp-client'], {
+      cwd: profileDir,
+      env: { ...process.env, ...extraEnv, DSH_HOME: dshHome },
+      timeout: 120000,
+      encoding: 'utf8',
+    });
+    if (r.status === 0) {
+      console.log(`[DSH] dsh-mcp-client 插件安装完成 (profile=${profileName})`);
+      return true;
+    }
+    console.warn(`[DSH] dsh-mcp-client 插件安装失败 (profile=${profileName}，下次启动重试):`, (r.stderr || '').slice(-300));
+    return false;
+  } catch (e) {
+    console.warn('[DSH] dsh-mcp-client 插件安装异常:', e.message);
+    return false;
+  }
+}
+
+// ================= dsh Skills（随包分发的 ai-agent-team 技能集） =================
+
+/**
+ * 随包 skill 源根目录。
+ * 开发态：<app>/vendor/skills；打包态：vendor 已在 asarUnpack，独立 Node 只能读
+ * app.asar.unpacked 下的实体文件。
+ */
+function getBundledSkillsRoot() {
+  if (app.isPackaged && /app\.asar/.test(__dirname)) {
+    const unpacked = __dirname.replace(/app\.asar([\\/]|$)/, 'app.asar.unpacked$1');
+    const candidate = path.join(unpacked, 'vendor', 'skills');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(__dirname, 'vendor', 'skills');
+}
+
+/** 读取 SKILL.md frontmatter 中的 name（dsh 仅接受 kebab-case 名称） */
+function readSkillFrontmatterName(skillMdPath) {
+  try {
+    const txt = fs.readFileSync(skillMdPath, 'utf8');
+    const m = txt.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/);
+    if (!m) return null;
+    const n = m[1].match(/^name:\s*['"]?([a-z0-9][a-z0-9-]*)['"]?\s*$/m);
+    return n ? n[1] : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 源 skill 树签名（相对路径+大小+mtime），作为幂等同步依据 */
+function skillTreeSignature(dir) {
+  const crypto = require('crypto');
+  const h = crypto.createHash('sha1');
+  const walk = (d, rel) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      if (ent.name === 'node_modules' || ent.name === '.git') continue;
+      const full = path.join(d, ent.name);
+      const r = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        walk(full, r);
+      } else if (ent.isFile()) {
+        const st = fs.statSync(full);
+        h.update(`${r}:${st.size}:${Math.floor(st.mtimeMs)}\n`);
+      }
+    }
+  };
+  walk(dir, '');
+  return h.digest('hex');
+}
+
+/**
+ * 把 vendor/skills 下全部合法 skill（含 SKILL.md）幂等同步到 {dshHome}/skills/。
+ * dsh 的 dsh-skill-filesystem 会自动扫描该目录（source=user-dsh），无需改 dsh 配置。
+ * 注意：只做文件复制，绝不安装 npm 依赖（依赖按需由 ensureSkillDeps 安装）；
+ * 覆盖复制时保留目标目录中已有的 node_modules。
+ */
+function ensureDshSkills(dshHome) {
+  const srcRoot = getBundledSkillsRoot();
+  if (!fs.existsSync(srcRoot)) return { copied: [], skills: [] };
+  const skillsRoot = path.join(dshHome, 'skills');
+  fs.mkdirSync(skillsRoot, { recursive: true });
+  const copied = [];
+  const names = [];
+  for (const ent of fs.readdirSync(srcRoot, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.name === 'node_modules') continue;
+    const srcDir = path.join(srcRoot, ent.name);
+    if (!fs.existsSync(path.join(srcDir, 'SKILL.md'))) continue;
+    const fmName = readSkillFrontmatterName(path.join(srcDir, 'SKILL.md'));
+    if (fmName) names.push(fmName);
+    const dstDir = path.join(skillsRoot, ent.name);
+    const sigFile = path.join(dstDir, '.memora-sig');
+    let sig = '';
+    try { sig = fs.readFileSync(sigFile, 'utf8').trim(); } catch (_) {}
+    const newSig = skillTreeSignature(srcDir);
+    try {
+      if (sig === newSig && fs.existsSync(path.join(dstDir, 'SKILL.md'))) continue;
+      fs.mkdirSync(dstDir, { recursive: true });
+      fs.cpSync(srcDir, dstDir, {
+        recursive: true,
+        force: true,
+        filter: (s) => !/(?:^|\/)node_modules(?:\/|$)/.test(s) && !/(?:^|\/)\.git(?:\/|$)/.test(s),
+      });
+      try { fs.writeFileSync(sigFile, newSig); } catch (_) {}
+      copied.push(ent.name);
+    } catch (e) {
+      console.warn(`[DSH] skill ${ent.name} 同步失败:`, e.message);
+    }
+  }
+  if (copied.length) console.log('[DSH] skills 已同步:', copied.join(', '));
+  return { copied, skills: names };
+}
+
+/** 需要额外 npm 依赖的随包 skill 清单 */
+const DSH_BUNDLED_SKILL_DEPS = {
+  tidymydesktop: { kind: 'npm' },
+  drawnote: { kind: 'playwright' },
 };
+const dshSkillDepsInflight = {};
+
+/** 运行子进程并把 stdout/stderr 行实时回调（超时 SIGKILL） */
+function runChildProcessLines(bin, args, opts, onLine) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = require('child_process').spawn(bin, args, {
+        cwd: opts.cwd,
+        env: opts.env || process.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: !!opts.shell,
+      });
+    } catch (e) { reject(e); return; }
+    let tail = '';
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      try { child.kill('SIGKILL'); } catch (_) {}
+    }, opts.timeoutMs || 10 * 60 * 1000);
+    const handle = (buf) => {
+      const text = buf.toString();
+      tail = (tail + text).slice(-6000);
+      text.split(/\r?\n/).forEach((line) => {
+        const clean = line.replace(/\x1b\[[0-9;]*m/g, '').trim();
+        if (clean && onLine) onLine(clean.slice(0, 500));
+      });
+    };
+    child.stdout.on('data', handle);
+    child.stderr.on('data', handle);
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error((killed ? '安装超时（已终止）' : `进程退出码 ${code}`) + (tail ? `: ${tail.slice(-400)}` : '')));
+    });
+  });
+}
+
+/**
+ * 按需为 skill 安装 npm 依赖（幂等 + 并发去重）。
+ * - tidymydesktop：fs-extra/glob/semver/commander（纯 JS，体积小）
+ * - drawnote：playwright 包 + Chromium 浏览器（约 150MB，仅首次，显式安装）
+ * 用 .memora-deps-ok 戳记（含 package.json 哈希与 registry）避免重复安装。
+ */
+async function ensureSkillDeps(skillName, dshHome, onLog) {
+  if (dshSkillDepsInflight[skillName]) return dshSkillDepsInflight[skillName];
+  const job = (async () => {
+    if (!DSH_BUNDLED_SKILL_DEPS[skillName]) return { skillDir: path.join(dshHome, 'skills', skillName), cached: true };
+    const skillDir = path.join(dshHome, 'skills', skillName);
+    if (!fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+      throw new Error(`skill 未安装: ${skillName}（请先重启应用触发同步）`);
+    }
+    const { command, extraEnv } = resolveNodeCommand();
+    const npmCli = resolveNpmCli(command);
+    const isWin = process.platform === 'win32';
+    const npmBin = npmCli ? command : (isWin ? 'npm.cmd' : 'npm');
+    const npmPrefix = npmCli ? [npmCli] : [];
+    const registry = getDshRegistry();
+    const crypto = require('crypto');
+    const pkgFile = path.join(skillDir, 'package.json');
+    const pkgHash = fs.existsSync(pkgFile)
+      ? crypto.createHash('sha1').update(fs.readFileSync(pkgFile)).digest('hex') : '';
+    const stampFile = path.join(skillDir, '.memora-deps-ok');
+    const stampValue = `memora-skill-deps-v1\n${skillName}\n${pkgHash}\n${registry}`;
+
+    const markerReady = () => {
+      if (skillName === 'drawnote') {
+        return fs.existsSync(path.join(skillDir, 'node_modules', 'playwright', 'package.json'));
+      }
+      if (skillName === 'tidymydesktop') {
+        return fs.existsSync(path.join(skillDir, 'node_modules', 'fs-extra', 'package.json'));
+      }
+      return true;
+    };
+    let prevStamp = '';
+    try { prevStamp = fs.readFileSync(stampFile, 'utf8'); } catch (_) {}
+    if (markerReady() && prevStamp === stampValue) {
+      onLog?.('依赖已就绪，跳过安装');
+      return { skillDir, cached: true };
+    }
+
+    onLog?.(`正在为 ${skillName} 安装 npm 依赖（${registry}）…`);
+    const installEnv = { ...process.env, ...extraEnv };
+    // DrawNote 自带的 postinstall 用 detached npx 且不等待，行为不可控，统一关闭后显式装浏览器
+    installEnv.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1';
+    await runChildProcessLines(
+      npmBin,
+      [...npmPrefix, 'install', '--no-audit', '--no-fund', '--ignore-scripts', '--registry', registry],
+      { cwd: skillDir, env: installEnv, timeoutMs: 5 * 60 * 1000 },
+      onLog
+    );
+
+    if (skillName === 'drawnote') {
+      const cli = path.join(skillDir, 'node_modules', 'playwright', 'cli.js');
+      if (!fs.existsSync(cli)) throw new Error('playwright 安装不完整：缺少 cli.js');
+      onLog?.('正在下载 Playwright Chromium（约 150MB，仅首次需要）…');
+      const browserEnv = { ...process.env, ...extraEnv };
+      if (/npmmirror/.test(registry)) {
+        browserEnv.PLAYWRIGHT_DOWNLOAD_HOST = 'https://cdn.npmmirror.com/binaries/playwright';
+      }
+      await runChildProcessLines(
+        command, [cli, 'install', 'chromium'],
+        { cwd: skillDir, env: browserEnv, timeoutMs: 15 * 60 * 1000 },
+        onLog
+      );
+    }
+
+    try { fs.writeFileSync(stampFile, stampValue); } catch (_) {}
+    onLog?.('依赖安装完成');
+    return { skillDir, cached: false };
+  })().finally(() => { delete dshSkillDepsInflight[skillName]; });
+  dshSkillDepsInflight[skillName] = job;
+  return job;
+}
+
+ipcMain.handle('dsh:ensure-skills', async () => {
+  try {
+    const dshHome = path.join(app.getPath('userData'), 'dsh-home');
+    return { ok: true, ...ensureDshSkills(dshHome) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('dsh:skill-status', async (_event, payload) => {
+  const skill = String((payload && payload.skill) || '').trim();
+  if (!DSH_BUNDLED_SKILL_DEPS[skill]) return { ok: false, ready: false };
+  const skillDir = path.join(app.getPath('userData'), 'dsh-home', 'skills', skill);
+  const installed = fs.existsSync(path.join(skillDir, 'SKILL.md'));
+  let ready = false;
+  if (installed) {
+    ready = skill === 'drawnote'
+      ? fs.existsSync(path.join(skillDir, 'node_modules', 'playwright', 'package.json'))
+      : fs.existsSync(path.join(skillDir, 'node_modules', 'fs-extra', 'package.json'));
+  }
+  return { ok: true, installed, ready, skillDir };
+});
+
+ipcMain.handle('dsh:prepare-skill', async (event, payload) => {
+  const skill = String((payload && payload.skill) || '').trim();
+  if (!DSH_BUNDLED_SKILL_DEPS[skill]) return { ok: false, error: `不支持的 skill: ${skill}` };
+  const dshHome = path.join(app.getPath('userData'), 'dsh-home');
+  try {
+    ensureDshSkills(dshHome);
+  } catch (e) {
+    return { ok: false, error: `skill 同步失败: ${e.message}` };
+  }
+  const sendLog = (line) => {
+    try { event.sender.send('dsh:skill-log', { skill, line: String(line) }); } catch (_) {}
+  };
+  try {
+    const r = await ensureSkillDeps(skill, dshHome, sendLog);
+    const workdir = skill === 'drawnote'
+      ? path.join(app.getPath('userData'), 'dsh-workspace', 'drawnote')
+      : '';
+    return { ok: true, skillDir: r.skillDir, cached: r.cached, workdir };
+  } catch (e) {
+    console.warn(`[DSH] skill ${skill} 依赖准备失败:`, e.message);
+    return { ok: false, error: e.message };
+  }
+});
+
+/** 在 workdir（限 userData 内）查找最新产物文件（drawnote_*.png 等） */
+ipcMain.handle('dsh:find-output', async (_event, payload) => {
+  try {
+    const dir = path.resolve(String(payload?.workdir || ''));
+    const prefix = String(payload?.prefix || '');
+    const ext = String(payload?.ext || '');
+    const sinceMs = Number(payload?.sinceMs || 0);
+    const userData = path.resolve(app.getPath('userData'));
+    if (!dir.startsWith(userData)) return { ok: false, error: '目录不在应用数据范围内' };
+    if (!fs.existsSync(dir)) return { ok: false, error: '目录不存在' };
+    let best = null;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isFile()) continue;
+      if (prefix && !ent.name.startsWith(prefix)) continue;
+      if (ext && !ent.name.toLowerCase().endsWith(ext.toLowerCase())) continue;
+      const full = path.join(dir, ent.name);
+      const st = fs.statSync(full);
+      if (sinceMs && st.mtimeMs + 5000 < sinceMs) continue;
+      if (!best || st.mtimeMs > best.mtimeMs) best = { name: ent.name, path: full, mtimeMs: st.mtimeMs, size: st.size };
+    }
+    return { ok: true, file: best };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+/** 读取 userData 内图片为 dataUrl（DrawNote 产物预览） */
+ipcMain.handle('dsh:read-image', async (_event, payload) => {
+  try {
+    const fp = path.resolve(String(payload?.filePath || ''));
+    const userData = path.resolve(app.getPath('userData'));
+    if (!fp.startsWith(userData)) return { success: false, error: '路径不被允许' };
+    if (!/\.(png|jpe?g|webp)$/i.test(fp)) return { success: false, error: '仅支持 png/jpg/webp 图片' };
+    const buf = fs.readFileSync(fp);
+    const ext = path.extname(fp).slice(1).toLowerCase();
+    const mime = ext === 'jpg' ? 'jpeg' : ext;
+    return { success: true, dataUrl: `data:image/${mime};base64,${buf.toString('base64')}`, path: fp };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+/** 在访达中定位 userData 内的产物文件 */
+ipcMain.handle('dsh:reveal-output', async (_event, payload) => {
+  try {
+    const fp = path.resolve(String(payload?.filePath || ''));
+    const userData = path.resolve(app.getPath('userData'));
+    if (!fp.startsWith(userData) || !fs.existsSync(fp)) return { ok: false, error: '文件不存在或路径不被允许' };
+    require('electron').shell.showItemInFolder(fp);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+/**
+ * 确保 {dshHome}/cordis.patch.yml 中豆包搜索 Harness 条目与配置一致。
+ * 火山 provider + 开关开启 → 写入 mcp-byted-search 条目；否则移除。
+ * 用带标记块管理，不覆盖用户手写的其它 patch 条目。
+ */
+function ensureDshHarness(dshHome, config) {
+  const patchPath = path.join(dshHome, 'cordis.patch.yml');
+  const beginMark = '# >>> memora-dsh-harness (managed-by-memora)';
+  const endMark = '# <<< memora-dsh-harness';
+  const enabled = config.provider === 'volcano-ark' && config.searchHarness !== false;
+
+  fs.mkdirSync(dshHome, { recursive: true });
+  let existing = '';
+  try { existing = fs.readFileSync(patchPath, 'utf8'); } catch (_) {}
+
+  let block = '';
+  if (enabled) {
+    block = [
+      '# >>> memora-dsh-harness (managed-by-memora)',
+      '# 火山 AgentPlan Harness —— 豆包搜索（联网搜索，每月 500 次免费额度）',
+      '# 凭据经 ASK_ECHO_SEARCH_INFINITY_API_KEY 注入 Agent Plan 专属 Key',
+      '- insert:',
+      '    - id: mcp-byted-search',
+      "      name: '@deepseek-ai/dsh-mcp-client'",
+      '      config:',
+      '        serverName: byted-search',
+      '        transport: stdio',
+      '        command: uvx',
+      '        args:',
+      "          - '--from'",
+      "          - 'git+https://github.com/volcengine/mcp-server#subdirectory=server/mcp_server_askecho_search_infinity'",
+      "          - 'mcp-server-askecho-search-infinity'",
+      '        env:',
+      '          ASK_ECHO_SEARCH_INFINITY_API_KEY: !!js process.env.MEMORA_DSH_ROUTE_KEY',
+      '        failOnStartupError: false',
+      '# <<< memora-dsh-harness',
+      '',
+    ].join('\n');
+  }
+
+  const beginIdx = existing.indexOf(beginMark);
+  let next = '';
+  if (beginIdx >= 0) {
+    const endIdx = existing.indexOf(endMark, beginIdx);
+    if (endIdx >= 0) {
+      next = existing.slice(0, beginIdx) + block + existing.slice(endIdx + endMark.length + 1);
+    } else {
+      next = existing + '\n' + block;
+    }
+  } else if (block) {
+    next = existing + (existing && !existing.endsWith('\n') ? '\n' : '') + block;
+  } else {
+    return; // 无条目也无需移除
+  }
+
+  if (next !== existing) {
+    fs.writeFileSync(patchPath, next);
+    console.log(enabled ? '[DSH] 豆包搜索 Harness 已启用（cordis.patch.yml）' : '[DSH] 豆包搜索 Harness 已关闭');
+  }
+
+  if (enabled) ensureDshMcpClientPlugin(dshHome);
+}
+
+/**
+ * Memora 自己的 MCP server 入口路径。
+ * 打包后独立 Node（vendor / 系统）无法读取 app.asar 内部，src/mcp/** 已加入 asarUnpack，
+ * 因此打包环境优先使用 app.asar.unpacked 下的实体文件；开发态直接用源码路径。
+ */
+function getMemoraMcpEntry() {
+  if (app.isPackaged && /app\.asar/.test(__dirname)) {
+    const unpackedRoot = __dirname.replace(/app\.asar([\\/]|$)/, 'app.asar.unpacked$1');
+    const candidate = path.join(unpackedRoot, 'src', 'mcp', 'memora-server.js');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(__dirname, 'src', 'mcp', 'memora-server.js');
+}
+
+/**
+ * 把 Memora MCP（待办/笔记/记忆/知识/画像/公开配置/文件/日程，33 个工具）
+ * 写入 {dshHome}/cordis.patch.yml 的受管块，使 dsh 智能体可直接访问 Memora 数据。
+ * marker: # >>> memora-mcp（与搜索 harness 块相互独立，可共存）。
+ * 独立受管块幂等覆写；命令使用 resolveNodeCommand() 解析的随包/系统 Node，
+ * 网关地址与 Token 直接经 env 注入，子进程无需自行读 gateway.json。
+ */
+function ensureDshMemoraMcp(dshHome) {
+  const patchPath = path.join(dshHome, 'cordis.patch.yml');
+  const beginMark = '# >>> memora-mcp (managed-by-memora)';
+  const endMark = '# <<< memora-mcp';
+
+  const { command, extraEnv } = resolveNodeCommand();
+  const entry = getMemoraMcpEntry();
+  let gw = {};
+  try { gw = require('./src/gateway/server').getGatewayInfo() || {}; } catch (_) {}
+  const yamlQ = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
+  const envLines = [
+    `          MEMORA_USER_DATA: ${yamlQ(app.getPath('userData'))}`,
+  ];
+  if (gw.port && gw.token) {
+    envLines.push(`          MEMORA_GATEWAY_URL: ${yamlQ(`http://127.0.0.1:${gw.port}`)}`);
+    envLines.push(`          MEMORA_TOKEN: ${yamlQ(gw.token)}`);
+  }
+  if (extraEnv && extraEnv.ELECTRON_RUN_AS_NODE) {
+    envLines.push("          ELECTRON_RUN_AS_NODE: '1'");
+  }
+
+  const block = [
+    beginMark,
+    '# Memora 个人数据 MCP —— 待办/笔记/记忆/知识/画像/配置/文件/日程（经本地网关 Bearer 鉴权）',
+    '- insert:',
+    '    - id: mcp-memora',
+    "      name: '@deepseek-ai/dsh-mcp-client'",
+    '      config:',
+    '        serverName: memora',
+    '        transport: stdio',
+    `        command: ${yamlQ(command)}`,
+    '        args:',
+    `          - ${yamlQ(entry)}`,
+    '        env:',
+    ...envLines,
+    '        failOnStartupError: false',
+    endMark,
+    '',
+  ].join('\n');
+
+  fs.mkdirSync(dshHome, { recursive: true });
+  let existing = '';
+  try { existing = fs.readFileSync(patchPath, 'utf8'); } catch (_) {}
+  const beginIdx = existing.indexOf(beginMark);
+  let next = '';
+  if (beginIdx >= 0) {
+    const endIdx = existing.indexOf(endMark, beginIdx);
+    if (endIdx >= 0) {
+      next = existing.slice(0, beginIdx) + block + existing.slice(endIdx + endMark.length + 1);
+    } else {
+      next = existing + '\n' + block;
+    }
+  } else {
+    next = existing + (existing && !existing.endsWith('\n') ? '\n' : '') + block;
+  }
+  if (next !== existing) {
+    fs.writeFileSync(patchPath, next);
+    console.log('[DSH] Memora MCP 已挂接（cordis.patch.yml → memora，33 工具）');
+  }
+}
+
+/**
+ * 确保 {dshHome}/settings.yaml 中 dsh Web 的 ui-theme 与 Memora 当前主题一致。
+ * 用带标记块管理（命名空间 ui-theme，字段 preference/fontSize）：
+ *   - 首帧由 dsh 首页内联引导脚本读取，写入 dark 可避免暗色主题闪白；
+ *   - 运行时 webview 内仍会用 insertCSS + body 属性做实时切换，此块保证重启后首帧正确；
+ *   - Memora 是主题权威方，每次 web 启动前以本块幂等覆写。
+ */
+function ensureDshWebTheme(dshHome, options) {
+  const dark = !!(options && options.dark);
+  const settingsPath = path.join(dshHome, 'settings.yaml');
+  const beginMark = '# >>> memora-dsh-ui-theme (managed-by-memora)';
+  const endMark = '# <<< memora-dsh-ui-theme';
+  const block = [
+    beginMark,
+    'ui-theme:',
+    `  preference: ${dark ? 'dark' : 'light'}`,
+    '  fontSize: 14',
+    endMark,
+  ].join('\n') + '\n';
+
+  fs.mkdirSync(dshHome, { recursive: true });
+  let existing = '';
+  try { existing = fs.readFileSync(settingsPath, 'utf8'); } catch (_) {}
+  const beginIdx = existing.indexOf(beginMark);
+  let next = '';
+  if (beginIdx >= 0) {
+    const endIdx = existing.indexOf(endMark, beginIdx);
+    if (endIdx >= 0) {
+      next = existing.slice(0, beginIdx) + block + existing.slice(endIdx + endMark.length + 1);
+    } else {
+      next = existing + '\n' + block;
+    }
+  } else {
+    next = existing + (existing && !existing.endsWith('\n') ? '\n' : '') + block;
+  }
+  if (next !== existing) {
+    fs.writeFileSync(settingsPath, next);
+    console.log(`[DSH] ui-theme 已同步: ${dark ? 'dark' : 'light'}`);
+  }
+}
 
 // DSH 运行时单例（进程生命周期内复用；配置变更时在 invoke 内检测并重启）
 let dshRuntime = null;
 
-// DSH 流式调用状态
-let dshCurrentSessionId = null;
-let dshStopRequested = false;
+// ─── DSH 轮次服务（机械搬迁自原 dsh:invoke 内联逻辑）───
+// 主窗口对话 / 小忆面板对话 / 待办执行共用同一实现；DshRuntime 仍由本文件持有单一实例。
+let dshTurnService = null;
+
+/** 把轮次服务的状态回调映射到桌面宠物状态总线 */
+function mapPetTurnState(kind, active) {
+  switch (kind) {
+    case 'connecting': petConnecting(active); break;
+    case 'thinking': petThinking(active, 'dsh'); break;
+    case 'working': petWorking(active); break;
+    case 'speaking': petSpeaking(active); break;
+    case 'subagent': petSubagent(active); break;
+    case 'error': petError(active); break;
+    case 'reset': if (active) petDshReset(); break;
+    default: break;
+  }
+}
+
+function ensureDshTurn() {
+  if (!dshTurnService) {
+    dshTurnService = createTurnService({
+      getConfig: getDSHConfig,
+      getSetting,
+      setSetting,
+      getRuntime: () => dshRuntime,
+      setRuntime: (rt) => { dshRuntime = rt; },
+      ensureProviderRoute: ensureDshProviderRoute,
+      ensureHarness: ensureDshHarness,
+      ensureMemoraMcp: ensureDshMemoraMcp,
+      ensureDoubaoMcp: ensureDshDoubaoMcp,
+      ensureMcpClientPlugin: ensureDshMcpClientPlugin,
+      ensureSkills: ensureDshSkills,
+      searchUsage: {
+        incr: incrDshSearchUsage,
+        key: dshSearchUsageKey,
+        limit: () => BYTED_SEARCH_MONTHLY_LIMIT,
+      },
+      getProviderEnv: dshProviderEnvFallback,
+      log: console,
+    });
+  }
+  return dshTurnService;
+}
+
+/** 待办写作意图的 LLM 兜底分类器（结构化输出，供 pet-agent 注入） */
+async function classifyTaskIntentLLM(prompt) {
+  const result = await callAI({
+    module: 'pet_task_intent',
+    category: 'lowvol',
+    messages: [
+      { role: 'system', content: '你是任务分类器，只输出 JSON，不要解释。' },
+      { role: 'user', content: prompt },
+    ],
+    structured: true,
+  });
+  const resp = result && result.response;
+  if (!resp) return '';
+  let data;
+  try { data = await resp.json(); } catch (_) { return ''; }
+  const choice = data && data.choices && data.choices[0];
+  const content = choice && choice.message && choice.message.content;
+  return typeof content === 'string' ? content : '';
+}
+
+/** 面板「快速问答」：直连 LLM（不走 DSH/ADP），流式返回翻译/术语/润色等短答 */
+const petQuickChat = createQuickChat({
+  request: ({ messages, signal }) => auditedDeepSeekCall({
+    module: 'pet_quick_chat',
+    apiConfig: getAPIConfig(),
+    messages,
+    fetchOptions: { stream: true, temperature: 0.6 },
+    signal,
+  }),
+  log: console,
+});
+
+// 设置（LLM / dsh 任一面板）保存后，把最新解析配置同步到 dsh SDK 运行时与 Web 工作台。
+// 单例经 getter 实时获取，闭包不捕获；防抖合并同一轮设置保存中的多次写入。
+const { createDshConfigSync } = require('./main-process/dsh-config-sync');
+const dshConfigSync = createDshConfigSync({
+  getRuntime: () => dshRuntime,
+  setRuntime: (rt) => { dshRuntime = rt; },
+  getWebServer: () => dshWebServer,
+  restartWeb: async () => {
+    if (dshWebServer) await dshWebServer.stop();
+    return startDshWeb();
+  },
+  onWarn: (msg) => console.warn(msg),
+});
 
 // 获取 DSH 配置（合并默认值与用户设置）
 function getDSHConfig() {
   const userDataPath = app.getPath('userData');
+  const provider = getSetting('dsh_provider') || DEFAULT_DSH_CONFIG.provider;
+  const preset = DSH_PROVIDER_PRESETS[provider] || {};
+
+  // Key 回退链：DSH 专属 key → provider 内置 key（随包初始化配置）
+  // → Memora LLM「生效配置」（组织云端 / 用户填写 / 内置默认 key）→ 环境变量（仅官方 provider）。
+  // 语义（用户确认）：以 dsh 设置项为默认值；未单独配置时退阶复用 LLM 配置。
+  const dshKey = getSetting('dsh_api_key');
+  // 仅当存储的 key 属于当前 provider 时复用；属于其他 provider 时走预设 key / LLM 配置
+  const keyProvider = getSetting('dsh_api_key_provider');
+  const dshKeyForProvider = !keyProvider || keyProvider === provider ? dshKey : '';
+  const llm = getAPIConfig();
+  let apiKey = dshKeyForProvider || preset.apiKey || llm.apiKey || '';
+  if (!apiKey && provider === 'deepseek-official') {
+    apiKey = process.env.DEEPSEEK_API_KEY || '';
+  }
+  // 模型回退链：DSH 专属模型 → LLM 生效模型 → 默认模型
+  let model = getSetting('dsh_model') || llm.model || '';
+
+  // baseURL：默认用 dsh provider 预设；仅在该预设无内置 key、退阶复用 LLM 配置时
+  // 跟随 LLM 端点，保证 key 与端点同体系。
+  let baseUrl = preset.baseUrl || '';
+  if (!dshKeyForProvider && !preset.apiKey && llm.baseUrl) baseUrl = llm.baseUrl;
+
   return {
-    apiKey: getSetting('dsh_api_key') || DEFAULT_DSH_CONFIG.apiKey,
-    provider: getSetting('dsh_provider') || DEFAULT_DSH_CONFIG.provider,
-    model: getSetting('dsh_model') || DEFAULT_DSH_CONFIG.model,
+    apiKey: apiKey || '',
+    provider,
+    baseUrl,
+    searchHarness: getSetting('dsh_search_harness') !== 'false' && getSetting('dsh_search_harness') !== false,
+    // 自动升级：缺省（未设置）视为开启
+    autoUpgrade: getSetting('dsh_auto_upgrade') !== false && getSetting('dsh_auto_upgrade') !== 'false',
+    searchUsage: getDshSearchUsage(),
+    model: model || DEFAULT_DSH_CONFIG.model,
     defaultWorkdir: getSetting('dsh_default_workdir') || path.join(userDataPath, 'dsh-workspace'),
     // 运行环境信息（供 UI 提示）
     nodeInfo: (() => {
@@ -5822,24 +6538,46 @@ function getDSHConfig() {
   };
 }
 
+/**
+ * DSH 自定义 provider 的 key 兜底注入。
+ * 用户在 dsh 模型设置里可能自建 provider（apiKeyEnv 指向 VOCL_API_KEY / GEMINI_API_KEY 等），
+ * dsh 只从进程环境或自己的凭据库解析；升级/重装/清凭据后这些 ref 会丢，表现为「生成失败」。
+ * 这里用 Memora 已有的同体系 key 兜底（外部已设置的env优先，不覆盖）。
+ */
+function dshProviderEnvFallback() {
+  const env = {};
+  const llm = getAPIConfig();
+  if (!process.env.VOCL_API_KEY && llm.apiKey && /volces\.com/i.test(llm.baseUrl || '')) {
+    env.VOCL_API_KEY = llm.apiKey;
+  }
+  const geminiPreset = DSH_PROVIDER_PRESETS['gemini-gateway'];
+  if (!process.env.GEMINI_API_KEY && geminiPreset && geminiPreset.apiKey) {
+    env.GEMINI_API_KEY = geminiPreset.apiKey;
+  }
+  return env;
+}
+
 ipcMain.handle('dsh:get-config', async () => getDSHConfig());
 
 ipcMain.handle('dsh:set-config', async (event, config) => {
   if (!config) return { success: false, error: '参数错误' };
-  if (config.apiKey !== undefined) setSetting('dsh_api_key', config.apiKey);
+  if (config.apiKey !== undefined) {
+    setSetting('dsh_api_key', config.apiKey);
+    setSetting('dsh_api_key_provider', config.provider || getSetting('dsh_provider') || DEFAULT_DSH_CONFIG.provider);
+  }
   if (config.provider !== undefined) setSetting('dsh_provider', config.provider);
   if (config.model !== undefined) setSetting('dsh_model', config.model);
+  if (config.searchHarness !== undefined) setSetting('dsh_search_harness', config.searchHarness);
+  if (config.autoUpgrade !== undefined) setSetting('dsh_auto_upgrade', !!config.autoUpgrade);
   if (config.defaultWorkdir !== undefined) setSetting('dsh_default_workdir', config.defaultWorkdir);
-  // 配置变更后重启运行时（下次 invoke 时懒启动）
-  if (dshRuntime) {
-    try { await dshRuntime.shutdown(); } catch (_) {}
-    dshRuntime = null;
-  }
+  // 配置变更后同步到 dsh：关闭 SDK 运行时（下次 invoke 懒启动），Web 工作台运行中则重拉。
+  // 防抖：与同轮 LLM 配置保存（set-api-config）合并为一次重启。
+  await dshConfigSync.applyConfigChange();
   return { success: true };
 });
 
 ipcMain.handle('dsh:new-session', async () => {
-  dshCurrentSessionId = null;
+  ensureDshTurn().resetSession();
   return { success: true };
 });
 
@@ -5853,26 +6591,29 @@ ipcMain.handle('dsh:pick-directory', async () => {
   return { success: true, path: result.filePaths[0] };
 });
 
-// 测试 DSH 连接（验证 Node 环境 + API Key 余额）
+// 测试 DSH 连接（验证 Node 环境 + API Key 有效性，按 provider 路由端点）
 ipcMain.handle('dsh:test-connection', async () => {
   const config = getDSHConfig();
   if (!config.apiKey) {
-    return { ok: false, error: 'DeepSeek API Key 未配置，请先在 DSH 设置中填写' };
+    return { ok: false, error: 'API Key 未配置，请先在 DSH 设置中填写' };
   }
   if (config.nodeInfo.warning) {
     return { ok: false, error: config.nodeInfo.warning };
   }
+  const preset = DSH_PROVIDER_PRESETS[config.provider] || {};
+  const baseUrl = (config.baseUrl || preset.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+  const testModel = config.model || preset.model || 'deepseek-v4-flash';
   const startTime = Date.now();
   try {
-    // 直接调用 DeepSeek API 验证 key 有效性
-    const response = await fetch('https://api.deepseek.com/chat/completions', {
+    // 直接调用对应 provider 的 OpenAI 兼容端点验证 key 有效性
+    const response = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${config.apiKey}`,
       },
       body: JSON.stringify({
-        model: config.model,
+        model: testModel,
         max_tokens: 5,
         messages: [{ role: 'user', content: 'Hi' }],
       }),
@@ -5880,7 +6621,7 @@ ipcMain.handle('dsh:test-connection', async () => {
     });
     const latency = Date.now() - startTime;
     if (response.ok) {
-      return { ok: true, latency, model: config.model };
+      return { ok: true, latency, model: testModel };
     }
     const errText = await response.text().catch(() => '');
     let errorMsg = `HTTP ${response.status}`;
@@ -5897,173 +6638,633 @@ ipcMain.handle('dsh:test-connection', async () => {
 });
 
 ipcMain.handle('dsh:stop', async () => {
-  dshStopRequested = true;
   // dsh 协议无 mid-turn cancel：停掉整个运行时（下次 invoke 会重新拉起）
-  if (dshRuntime) {
-    try { await dshRuntime.shutdown(); } catch (_) {}
-    dshRuntime = null;
-  }
-  if (mainWindow) {
-    mainWindow.webContents.send('dsh:stream', { event: 'done', aborted: true, result: '' });
+  // abortTurn 会向当前轮的 sink 补发 done；无活动轮次时仍向主窗口补一发，保持原有行为
+  const { active } = await ensureDshTurn().abortTurn();
+  if (!active) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('dsh:stream', { event: 'done', aborted: true, result: '' });
+    }
+    petThinking(false, 'dsh'); // 桌面宠物：取消会话，退出思考态
   }
   return { success: true };
 });
 
-// DSH 流式调用（核心）
-ipcMain.handle('dsh:invoke', async (event, { message, attachments, sessionId, systemRole, workdir }) => {
-  const config = getDSHConfig();
-  if (!message || !message.trim()) {
-    return { success: false, error: '消息不能为空' };
-  }
-  if (!config.apiKey) {
-    return { success: false, error: 'DeepSeek API Key 未配置，请先在 DSH 设置中填写' };
-  }
-  if (config.nodeInfo.warning) {
-    return { success: false, error: config.nodeInfo.warning };
-  }
-
-  const dshWorkdir = workdir || config.defaultWorkdir;
-  try { fs.mkdirSync(dshWorkdir, { recursive: true }); } catch (_) {}
-  const userDataPath = app.getPath('userData');
-  const dshHome = path.join(userDataPath, 'dsh-home');
-
-  // 附件：文本类拼入 prompt
-  let prompt = message;
-  if (attachments && attachments.length > 0) {
-    const fileTextParts = attachments
-      .filter(a => a.textContent)
-      .map(a => `[文件: ${a.name}]\n${a.textContent}`);
-    if (fileTextParts.length > 0) {
-      prompt = fileTextParts.join('\n\n') + '\n\n' + prompt;
-    }
-  }
-  // systemRole：dsh SDK 协议不支持独立 system prompt，拼入消息前部
-  if (systemRole) {
-    prompt = `${systemRole}\n\n---\n\n${prompt}`;
-  }
-
-  // 懒启动 / 配置变更重启运行时
-  if (!dshRuntime) dshRuntime = new DshRuntime();
-  try {
-    await dshRuntime.start({
-      nodeEnv: { DEEPSEEK_API_KEY: config.apiKey },
-      dshHome,
-      cwd: dshWorkdir,
-      provider: config.provider,
-      model: config.model,
-    });
-  } catch (e) {
-    return { success: false, error: `DSH 运行时启动失败: ${e.message}` };
-  }
-
-  const runtime = dshRuntime;
-  dshStopRequested = false;
-  const sid = sessionId || runtime.newSessionId();
-  dshCurrentSessionId = sid;
-
-  const send = (data) => {
-    if (!mainWindow) return;
-    mainWindow.webContents.send('dsh:stream', data);
-  };
-
-  console.log(`[DSH] Invoke | prompt: "${prompt.substring(0, 50)}..." | session: ${sid} | workdir: ${dshWorkdir} | model: ${config.model}`);
-  send({ event: 'session', sessionId: sid });
-
-  return new Promise((resolve) => {
-    let finalText = '';
-    let currentText = '';
-    let settled = false;
-
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutHandle);
-      offNotification();
-      resolve(result);
-    };
-
-    // 超时（20 分钟，复杂 agent 任务可能较长）
-    const DSH_TIMEOUT_MS = 20 * 60 * 1000;
-    const timeoutHandle = setTimeout(() => {
-      console.warn('[DSH] Query timeout, shutting down runtime...');
-      send({ event: 'error', error: 'DSH 查询超时（20 分钟），运行时已重启' });
-      finish({ success: true, streaming: true });
-      runtime.shutdown().catch(() => {});
-      if (dshRuntime === runtime) dshRuntime = null;
-    }, DSH_TIMEOUT_MS);
-
-    const offNotification = runtime.onNotification((n) => {
-      if (dshStopRequested) return;
-
-      if (n.method === 'session.event' && n.params.sessionId === sid) {
-        const ev = n.params.event;
-        const type = ev.type;
-
-        if (type === 'assistant/live-chunk') {
-          const chunk = ev.data?.chunk;
-          if (chunk?.type === 'text-delta' && chunk.text) {
-            currentText += chunk.text;
-            send({ event: 'delta', content: chunk.text });
-          } else if (chunk?.type === 'reasoning-delta' && chunk.text) {
-            send({ event: 'thinking', content: chunk.text });
-          }
-        } else if (type === 'assistant/message') {
-          // 完整 assistant 消息：记录为最终回复（取最后一条）
-          const content = ev.data?.message?.content || [];
-          finalText = content.filter(b => b.type === 'text').map(b => b.text).join('');
-        } else if (type === 'tool/call') {
-          const toolName = ev.data?.name || 'tool';
-          send({ event: 'tool_use', name: toolName, id: ev.data?.callId });
-        } else if (type === 'tool/result') {
-          // 工具结果摘要
-          const blocks = ev.data?.message?.content || [];
-          for (const block of blocks) {
-            if (block.type === 'tool-result') {
-              const rc = Array.isArray(block.content)
-                ? block.content.map(c => c.text || '').join('')
-                : (typeof block.content === 'string' ? block.content : '');
-              const summary = rc.length > 300 ? rc.substring(0, 300) + '...' : rc;
-              if (summary) {
-                send({ event: 'info', level: 'info', content: `📋 工具结果: ${summary}` });
-              }
-            }
-          }
-          send({ event: 'tool_result', name: '', content: '' });
-        } else if (type === 'turn/end') {
-          const reason = ev.data?.reason;
-          if (reason?.kind === 'error') {
-            const errMsg = reason.error?.message || 'DSH 执行出错';
-            console.error('[DSH] turn error:', errMsg);
-            send({ event: 'error', error: errMsg });
-            // error 后仍会收到 session.status idle，由那里 finish
-          } else if (reason?.kind === 'aborted') {
-            send({ event: 'done', sessionId: sid, result: finalText || currentText, aborted: true });
-            finish({ success: true, streaming: true });
-          }
-        } else if (type === 'session/title' && ev.data?.title) {
-          send({ event: 'info', level: 'info', content: `📝 会话标题: ${ev.data.title}` });
-        }
-      } else if (n.method === 'session.status' && n.params.sessionId === sid && n.params.status === 'idle') {
-        // run 语义结束：整轮完成
-        if (!settled) {
-          send({ event: 'done', sessionId: sid, result: finalText || currentText, usage: null });
-          finish({ success: true, streaming: true });
-        }
-      }
-    });
-
-    // 发送 prompt（失败直接返回错误）
-    runtime.prompt(sid, [{ type: 'text', text: prompt }]).catch((e) => {
-      send({ event: 'error', error: `DSH 消息发送失败: ${e.message}` });
-      finish({ success: true, streaming: true });
-    });
+// DSH 流式调用（核心）—— 实现已搬迁至 main-process/dsh/turn-service.js
+// 此处仅做装配：主窗口 sink + 宠物状态映射，返回结构保持 { success, ... }
+ipcMain.handle('dsh:invoke', async (event, payload) => {
+  const p = payload || {};
+  return ensureDshTurn().runTurn({
+    message: p.message,
+    attachments: p.attachments,
+    sessionId: p.sessionId,
+    systemRole: p.systemRole,
+    workdir: p.workdir,
+    sink: (data) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('dsh:stream', data);
+    },
+    onState: mapPetTurnState,
   });
 });
 
-// 应用退出前清理 dsh 运行时
+// ============ 原生 dsh Web 工作台（嵌入 AI 助手区域）============
+
+const DSH_REGISTRY_NPMMIRROR = 'https://registry.npmmirror.com';
+const DSH_REGISTRY_OFFICIAL = 'https://registry.npmjs.org';
+const DSH_LATEST_TTL_MS = 60 * 60 * 1000; // npm view 结果缓存 1 小时
+
+let dshWebServer = null;
+let dshThemeDark = false;
+let dshUpgradeRunning = false;
+let dshLatestCache = { version: null, registry: null, at: 0 };
+
+function getDshRegistry() {
+  const r = (getSetting('dsh_registry') || DSH_REGISTRY_NPMMIRROR).trim();
+  return r || DSH_REGISTRY_NPMMIRROR;
+}
+
+function getDshOverlayRoot() {
+  return path.join(app.getPath('userData'), 'dsh-runtime');
+}
+
+/** 读取 dsh-runtime.old 备份树中的 dsh 版本号（供「还原最近版本」展示），无备份返回 null */
+function getDshPreviousVersion() {
+  try {
+    const p = path.join(`${getDshOverlayRoot()}.old`, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+    if (!fs.existsSync(p)) return null;
+    const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return m.version || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 初始化 web server 单例：注入 overlay、接线状态广播与日志（幂等） */
+function initDshWebServer() {
+  if (dshWebServer) return dshWebServer;
+  setDshOverlayDir(getDshOverlayRoot());
+  dshWebServer = new DshWebServer();
+  dshWebServer.onStatus((s) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('dsh-web:status', s);
+    }
+  });
+  dshWebServer.onLog((level, msg) => {
+    if (level === 'error') console.error('[DSH-WEB]', msg);
+    else if (level === 'warn') console.warn('[DSH-WEB]', msg);
+    else console.log('[DSH-WEB]', msg);
+  });
+  return dshWebServer;
+}
+
+/** web 启动前的配置就绪：provider 路由 / 搜索 harness / web 主题 / web profile 插件 */
+function prepareDshWeb() {
+  const config = getDSHConfig();
+  const dshHome = path.join(app.getPath('userData'), 'dsh-home');
+
+  // 豆包搜索月度额度重置（与 dsh:invoke 路径同一逻辑）
+  try {
+    const disabledMonth = getSetting('dsh_search_disabled_month');
+    const curMonth = dshSearchUsageKey().replace('dsh_search_usage_', '');
+    if (disabledMonth && disabledMonth !== curMonth && getSetting('dsh_search_harness') === false) {
+      setSetting('dsh_search_harness', true);
+      setSetting('dsh_search_disabled_month', '');
+      config.searchHarness = true;
+      console.log('[DSH] 豆包搜索月度额度已重置，自动恢复联网搜索');
+    }
+  } catch (_) {}
+
+  try { ensureDshProviderRoute(dshHome, config); } catch (e) { console.warn('[DSH] 写入 settings.yaml 路由失败:', e.message); }
+  try { ensureDshHarness(dshHome, config); } catch (e) { console.warn('[DSH] 配置豆包搜索 Harness 失败:', e.message); }
+  try { ensureDshWebTheme(dshHome, { dark: dshThemeDark }); } catch (e) { console.warn('[DSH] 同步 ui-theme 失败:', e.message); }
+  // Memora 自己的 MCP（33 工具）始终挂接，与搜索 harness 开关无关
+  try { ensureDshMemoraMcp(dshHome); } catch (e) { console.warn('[DSH] 挂接 Memora MCP 失败:', e.message); }
+  // 豆包 CLI 执行 MCP（独立受管块）
+  try { ensureDshDoubaoMcp(dshHome); } catch (e) { console.warn('[DSH] 挂接豆包 CLI MCP 失败:', e.message); }
+  // mcp-client 插件：Memora MCP 必需；搜索 harness 同样依赖
+  try { ensureDshMcpClientPlugin(dshHome, 'web'); } catch (e) { console.warn('[DSH] web profile 插件安装失败:', e.message); }
+  // 随包 skills 同步（web 工作台启动前，dsh 启动时一次性扫描 skills 目录）
+  try { ensureDshSkills(dshHome); } catch (e) { console.warn('[DSH] skills 同步失败:', e.message); }
+
+  return {
+    config,
+    options: {
+      dshHome,
+      cwd: config.defaultWorkdir,
+      nodeEnv: {
+        DEEPSEEK_API_KEY: config.apiKey || '',
+        MEMORA_DSH_ROUTE_KEY: config.apiKey || '',
+        ...dshProviderEnvFallback(),
+      },
+    },
+  };
+}
+
+/** 启动（或复用）web 工作台，返回渲染层所需的加载信息 */
+async function startDshWeb() {
+  initDshWebServer();
+  const prep = prepareDshWeb();
+  const url = await dshWebServer.start(prep.options);
+  return {
+    ok: true,
+    url,
+    hasKey: !!prep.config.apiKey,
+    nodeWarning: prep.config.nodeInfo.warning || null,
+    state: dshWebServer.state,
+  };
+}
+
+/** 解析与系统 Node 同发行版的 npm-cli.js（避免 Windows .cmd / shell 依赖） */
+function resolveNpmCli(nodeCommand) {
+  if (nodeCommand === process.execPath) return null;
+  const candidates = [];
+  if (nodeCommand && path.isAbsolute(nodeCommand)) {
+    let real = nodeCommand;
+    try { real = fs.realpathSync(nodeCommand); } catch (_) {}
+    candidates.push(path.join(path.dirname(real), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    candidates.push(path.join(path.dirname(nodeCommand), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  }
+  // 随包 npm 兜底：vendor/lib 与 vendor/<platform-arch>/node 同级打包（见 extraResources）
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'vendor', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  }
+  try {
+    candidates.push(path.join(app.getAppPath(), 'vendor', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  } catch (_) {}
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch (_) {}
+  }
+  return null;
+}
+
+ipcMain.handle('dsh-web:start', async () => {
+  try {
+    return await startDshWeb();
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('dsh-web:stop', async () => {
+  if (!dshWebServer) return { ok: true };
+  try { await dshWebServer.stop(); } catch (_) {}
+  return { ok: true };
+});
+
+ipcMain.handle('dsh-web:restart', async () => {
+  try {
+    if (dshWebServer) await dshWebServer.stop();
+    return await startDshWeb();
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('dsh-web:status', async () => {
+  return dshWebServer ? dshWebServer.getStatus() : { state: 'idle', url: null };
+});
+
+// 渲染层主题变更：仅缓存明暗并更新持久块（实时切换由 webview 端 executeJavaScript/insertCSS 完成）
+ipcMain.handle('dsh:theme-sync', async (_event, payload) => {
+  dshThemeDark = !!(payload && payload.dark);
+  try {
+    const dshHome = path.join(app.getPath('userData'), 'dsh-home');
+    ensureDshWebTheme(dshHome, { dark: dshThemeDark });
+  } catch (_) {}
+  return { ok: true };
+});
+
+// 版本信息：内置 / 当前生效（overlay 优先）/ 最新（缓存）
+ipcMain.handle('dsh:version-info', async () => {
+  initDshWebServer();
+  const info = getDshVersionInfo();
+  return {
+    ...info,
+    previousVersion: getDshPreviousVersion(),
+    latest: dshLatestCache.version,
+    latestCheckedAt: dshLatestCache.at || null,
+    registry: getDshRegistry(),
+    upgrading: dshUpgradeRunning,
+  };
+});
+
+ipcMain.handle('dsh:set-registry', async (_event, registry) => {
+  const r = (registry || '').trim();
+  if (!r) return { ok: false, error: 'registry 不能为空' };
+  setSetting('dsh_registry', r);
+  dshLatestCache = { version: null, registry: null, at: 0 };
+  return { ok: true, registry: r };
+});
+
+// 检查更新：registry HTTP 查询（15s 超时；1 小时缓存，force 绕过）。
+// 抽成命名函数：IPC 与自动升级巡检调度共用同一条链路与缓存。
+async function checkDshUpdate(opts) {
+  opts = opts || {};
+  const registry = opts.registry || getDshRegistry();
+  const force = !!(opts && opts.force);
+  const now = Date.now();
+  if (!force && dshLatestCache.version && dshLatestCache.registry === registry && now - dshLatestCache.at < DSH_LATEST_TTL_MS) {
+    return { ok: true, version: dshLatestCache.version, cached: true };
+  }
+
+  // 1) 直连 registry 的 dist-tag 端点：不依赖系统 npm。
+  //    打包版使用随包 Node（vendor/<platform>/node，目录内没有 npm），
+  //    且 GUI 启动拿不到 shell PATH，spawn('npm') 会 ENOENT。
+  try {
+    const url = `${registry.replace(/\/+$/, '')}/@deepseek-ai/dsh/latest`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.ok) {
+      const meta = await res.json();
+      const version = String((meta && meta.version) || '').trim();
+      if (/^\d+\.\d+\.\d+/.test(version)) {
+        dshLatestCache = { version, registry, at: now };
+        return { ok: true, version, cached: false };
+      }
+    }
+  } catch (_) { /* 网络异常时回退 npm view */ }
+
+  // 2) 回退：npm view（系统 npm 可用时，兼容自定义私有 registry 场景）
+  try {
+    const { command, extraEnv } = resolveNodeCommand();
+    const npmCli = resolveNpmCli(command);
+    const isWin = process.platform === 'win32';
+    const bin = npmCli ? command : (isWin ? 'npm.cmd' : 'npm');
+    const args = npmCli
+      ? [npmCli, 'view', '@deepseek-ai/dsh', 'version', '--registry', registry]
+      : ['view', '@deepseek-ai/dsh', 'version', '--registry', registry];
+    const r = require('child_process').spawnSync(bin, args, {
+      env: { ...process.env, ...extraEnv },
+      timeout: 15000,
+      encoding: 'utf8',
+      shell: !npmCli && isWin,
+    });
+    if (r.status !== 0) {
+      return { ok: false, error: `npm view 失败: ${(r.stderr || r.error?.message || '').slice(-300)}` };
+    }
+    const version = (r.stdout || '').trim().split('\n').pop().trim();
+    if (!/^\d+\.\d+\.\d+/.test(version)) {
+      return { ok: false, error: `无法解析版本号: ${(r.stdout || '').slice(-100)}` };
+    }
+    dshLatestCache = { version, registry, at: now };
+    return { ok: true, version, cached: false };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+ipcMain.handle('dsh:check-update', (_event, opts) => checkDshUpdate(opts));
+
+/**
+ * dsh 语义版本比较：取 x.y.z 数值段比较；同为三段时正式版 > 预发布版（rc/beta 等）。
+ * @returns 1(a>b) / -1(a<b) / 0（相等或无法解析时按相等处理）
+ */
+function compareDshVersions(a, b) {
+  const parse = (v) => {
+    const m = String(v || '').trim().match(/^(\d+)\.(\d+)\.(\d+)(?:[-_.]?(.*))?$/);
+    if (!m) return null;
+    return { nums: [+m[1], +m[2], +m[3]], pre: m[4] || '' };
+  };
+  const pa = parse(a), pb = parse(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+  }
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre);
+}
+
+// 升级忙碌守卫：web/sdk 任一在运行且未 force 时，先让前端二次确认
+function dshRuntimeBusy() {
+  const web = dshWebServer && (dshWebServer.state === 'running' || dshWebServer.state === 'starting');
+  const sdk = dshRuntime && dshRuntime.running;
+  return !!(web || sdk);
+}
+
+/**
+ * 一键升级：userData/dsh-runtime 内安装自包含 dsh 运行树。
+ * 先装到 dsh-runtime.new，校验通过后与现网目录原子改名；失败保留旧版本，内置副本永远兜底。
+ * 抽成命名函数：IPC 手动升级与自动升级巡检共用。
+ */
+async function performDshUpgrade(opts) {
+  opts = opts || {};
+  if (dshUpgradeRunning) return { ok: false, error: '已有升级任务进行中' };
+  const target = (opts && (opts.version || 'latest') || 'latest').trim() || 'latest';
+  const registry = ((opts && opts.registry) || getDshRegistry()).trim();
+  const force = !!(opts && opts.force);
+
+  if (dshRuntimeBusy() && !force) {
+    return { ok: false, busy: true, error: 'dsh 工作台正在运行，升级将重启服务并中断当前会话，请确认后继续' };
+  }
+
+  dshUpgradeRunning = true;
+  const send = (p) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('dsh:upgrade-progress', p);
+  };
+
+  const overlayRoot = getDshOverlayRoot();
+  const staging = `${overlayRoot}.new`;
+  const backup = `${overlayRoot}.old`;
+
+  try {
+    // 1. 停服（web + sdk）
+    send({ phase: 'stopping', message: '正在停止 dsh 服务…' });
+    if (dshWebServer) { try { await dshWebServer.stop(); } catch (_) {} }
+    if (dshRuntime) { try { await dshRuntime.shutdown(); } catch (_) {} dshRuntime = null; }
+
+    // 2. 准备暂存目录与最小 package.json
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    await fs.promises.mkdir(staging, { recursive: true });
+    fs.writeFileSync(path.join(staging, 'package.json'), JSON.stringify({
+      name: 'memora-dsh-runtime',
+      private: true,
+      dependencies: { '@deepseek-ai/dsh': target },
+    }, null, 2) + '\n');
+
+    // 3. npm install（行级进度推送）
+    const { command, extraEnv, warning } = resolveNodeCommand();
+    const npmCli = resolveNpmCli(command);
+    const nodeVersion = (() => {
+      try {
+        return require('child_process').execFileSync(command, ['--version'], {
+          timeout: 5000, encoding: 'utf8', env: { ...process.env, ...extraEnv },
+        }).trim();
+      } catch (_) { return 'unknown'; }
+    })();
+    const diagnostics = `node=${command} (${nodeVersion}), npm=${npmCli || 'PATH 中的 npm'}, registry=${registry}`;
+    if (warning) throw new Error(`${warning}（${diagnostics}）`);
+    const isWin = process.platform === 'win32';
+    const bin = npmCli ? command : (isWin ? 'npm.cmd' : 'npm');
+    const args = npmCli
+      ? [npmCli, 'install', '--no-audit', '--no-fund', '--registry', registry]
+      : ['install', '--no-audit', '--no-fund', '--registry', registry];
+
+    send({ phase: 'installing', message: `正在从 ${registry} 下载 dsh ${target === 'latest' ? '最新版' : target}…` });
+    await new Promise((resolve, reject) => {
+      let tail = '';
+      let child;
+      try {
+        child = require('child_process').spawn(bin, args, {
+          cwd: staging,
+          env: { ...process.env, ...extraEnv },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          shell: !npmCli && isWin,
+        });
+      } catch (e) { reject(e); return; }
+      const onData = (buf) => {
+        const text = buf.toString();
+        tail = (tail + text).slice(-4000);
+        for (const line of text.split(/\r?\n/)) {
+          const t = line.trim();
+          if (t) send({ phase: 'installing', message: t.slice(0, 200) });
+        }
+      };
+      child.stdout.on('data', onData);
+      child.stderr.on('data', onData);
+      child.stdout.on('error', (e) => console.warn('[DSH-UPGRADE] stdout:', e.message));
+      child.stderr.on('error', () => {});
+      child.on('error', reject);
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`npm install 退出码 ${code}（${diagnostics}）${tail ? `: ${tail.slice(-300)}` : ''}`));
+      });
+    });
+
+    // 4. 校验安装树完整可运行
+    const installedPkg = path.join(staging, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+    if (!fs.existsSync(installedPkg)) throw new Error('安装完成但未找到 @deepseek-ai/dsh，请检查 registry 或网络后重试');
+    const installedVersion = JSON.parse(fs.readFileSync(installedPkg, 'utf8')).version;
+    // Node 版本兼容提示：新版 dsh 可能声明更高的 engines.node（仅警告，不阻塞）
+    let engineWarning = '';
+    try {
+      const engines = JSON.parse(fs.readFileSync(installedPkg, 'utf8')).engines || {};
+      const required = String(engines.node || '');
+      const needMajor = parseInt((required.match(/(\d+)/) || [])[1], 10);
+      const haveMajor = parseInt(String(nodeVersion).replace(/^v/, ''), 10);
+      if (Number.isFinite(needMajor) && Number.isFinite(haveMajor) && haveMajor < needMajor) {
+        engineWarning = `dsh ${installedVersion} 声明需要 Node ${required}，当前 ${nodeVersion}。如遇异常请恢复内置版本。`;
+        send({ phase: 'installing', message: engineWarning });
+      }
+    } catch (_) {}
+    const prevOverlayDir = require('./dsh/dshClient').getDshOverlayDir();
+    setDshOverlayDir(staging);
+    if (!resolveDshBin()) {
+      setDshOverlayDir(prevOverlayDir);
+      throw new Error(`dsh ${installedVersion} 安装树缺少可执行入口，已拒绝启用`);
+    }
+    setDshOverlayDir(overlayRoot);
+
+    // 5. 原子切换：staging → 正式；现网 overlay 改名为 .old 保留（仅留一份上一版本，
+    //    供「还原最近版本」在相邻两版间互换；从未升级过（无 overlay）则不产生 .old）
+    send({ phase: 'activating', message: `正在启用 dsh ${installedVersion}…` });
+    await fs.promises.rm(backup, { recursive: true, force: true });
+    const hadOverlay = fs.existsSync(overlayRoot);
+    if (hadOverlay) await fs.promises.rename(overlayRoot, backup);
+    try {
+      await fs.promises.rename(staging, overlayRoot);
+    } catch (e) {
+      // 正式目录改名失败：尽力把 .old 还原回现网，保持服务可启动
+      if (hadOverlay && fs.existsSync(backup) && !fs.existsSync(overlayRoot)) {
+        await fs.promises.rename(backup, overlayRoot).catch(() => {});
+      }
+      throw e;
+    }
+    setDshOverlayDir(overlayRoot);
+
+    // 6. 重启 web 工作台（silent 自动升级时工作台本就空闲，不主动拉起；下次打开即用新版）
+    let url = null;
+    if (!opts.silent) {
+      send({ phase: 'restarting', message: '正在重启 dsh 工作台…' });
+      try {
+        const r = await startDshWeb();
+        url = r.url;
+      } catch (e) {
+        // 新版本启动失败：回滚到上一版本（无旧版则删除 overlay，回落到内置副本），避免留下不可用运行时
+        send({ phase: 'restart-failed', message: `新版本启动失败：${e.message}，正在回滚…` });
+        let rollbackNote = '已回滚到内置版本';
+        try {
+          await fs.promises.rm(overlayRoot, { recursive: true, force: true });
+          if (fs.existsSync(backup)) {
+            await fs.promises.rename(backup, overlayRoot);
+            rollbackNote = '已回滚到上一版本';
+          }
+          setDshOverlayDir(overlayRoot);
+          await startDshWeb();
+        } catch (rollbackErr) {
+          rollbackNote = `回滚未完全成功：${rollbackErr.message}`;
+        }
+        send({ phase: 'error', message: `dsh ${installedVersion} 启动失败，${rollbackNote}` });
+        return {
+          ok: false,
+          error: `dsh ${installedVersion} 启动失败: ${e.message}（${rollbackNote}）`,
+          version: installedVersion,
+          restartFailed: true,
+          warning: engineWarning || undefined,
+        };
+      }
+    }
+
+    dshLatestCache = { version: installedVersion, registry, at: Date.now() };
+    send({ phase: 'done', version: installedVersion, url });
+    return { ok: true, version: installedVersion, url, warning: engineWarning || undefined };
+  } catch (e) {
+    send({ phase: 'error', message: e.message });
+    // 失败清理暂存目录（现网 overlay 未动）
+    await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
+    setDshOverlayDir(overlayRoot);
+    // 尝试用旧版本恢复服务（silent 时工作台未运行，不必拉起）
+    if (!opts.silent) { try { await startDshWeb(); } catch (_) {} }
+    return { ok: false, error: e.message };
+  } finally {
+    dshUpgradeRunning = false;
+  }
+}
+ipcMain.handle('dsh:upgrade', (_event, opts) => performDshUpgrade(opts));
+
+// ============ dsh 自动升级巡检（开关缺省视为开启；每日最多自动执行一次）============
+
+let _dshAutoUpgradeTimer = null;
+
+function dshAutoUpgradeEnabled() {
+  const v = getSetting('dsh_auto_upgrade');
+  return v !== false && v !== 'false';
+}
+
+async function dshAutoUpgradeTick(reason) {
+  try {
+    if (!dshAutoUpgradeEnabled()) return;
+    if (dshUpgradeRunning) return;
+    // 自动安装动作每天最多一次（检查本身走 1 小时缓存，不会打满 npm view）
+    const today = new Date().toISOString().slice(0, 10);
+    if (getSetting('dsh_auto_upgrade_last_date') === today) return;
+
+    const res = await checkDshUpdate({});
+    if (!res || !res.ok || !res.version) return;
+
+    const info = getDshVersionInfo();
+    const active = info.activeVersion || '';
+    if (active && compareDshVersions(res.version, active) <= 0) return;
+
+    // 工作台/SDK 正在运行时升级会中断会话：顺延到下一次巡检（多发生在用户尚未打开工作台时）
+    if (dshRuntimeBusy()) {
+      console.log('[DSH-UPGRADE] 发现新版本', res.version, '，工作台运行中，本次自动升级顺延');
+      return;
+    }
+    console.log(`[DSH-UPGRADE] 自动升级开始（${reason}）:`, active || 'builtin', '→', res.version);
+    const r = await performDshUpgrade({ version: 'latest', registry: getDshRegistry(), force: true, silent: true });
+    if (r && r.ok) {
+      setSetting('dsh_auto_upgrade_last_date', today);
+      console.log('[DSH-UPGRADE] 自动升级完成:', r.version);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('dsh:upgrade-progress', { phase: 'auto-done', version: r.version });
+      }
+    } else if (r && r.error) {
+      console.warn('[DSH-UPGRADE] 自动升级失败:', r.error);
+    }
+  } catch (e) {
+    console.warn('[DSH-UPGRADE] 自动巡检异常:', e.message);
+  }
+}
+
+function initDshAutoUpgradeScheduler() {
+  if (_dshAutoUpgradeTimer) return;
+  const STARTUP_DELAY_MS = 45 * 1000;        // 启动 45s 后首检，避开启动高峰
+  const PERIOD_MS = 12 * 60 * 60 * 1000;    // 每 12 小时巡检一次
+  setTimeout(() => { dshAutoUpgradeTick('startup').catch(() => {}); }, STARTUP_DELAY_MS);
+  _dshAutoUpgradeTimer = setInterval(() => { dshAutoUpgradeTick('periodic').catch(() => {}); }, PERIOD_MS);
+  if (_dshAutoUpgradeTimer.unref) _dshAutoUpgradeTimer.unref();
+}
+
+/**
+ * 还原运行时（通道名保持 dsh:restore-builtin 以兼容前端）：
+ * - 存在 .old 上一版本备份：在 当前升级版 ↔ 上一版本 之间原子互换（可来回切换）；
+ * - 无 .old 但存在 overlay：删除升级版，回退随包内置版本；
+ * - 两者皆无：当前已是内置版本，返回 already。
+ */
+ipcMain.handle('dsh:restore-builtin', async (_event, opts) => {
+  const force = !!(opts && opts.force);
+  const overlayRoot = getDshOverlayRoot();
+  const backup = `${overlayRoot}.old`;
+  const swap = `${overlayRoot}.swap`;
+  const readTreeVersion = (root) => {
+    try {
+      const p = path.join(root, 'node_modules', '@deepseek-ai', 'dsh', 'package.json');
+      if (!fs.existsSync(p)) return null;
+      const m = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return m.version || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const hasOverlay = !!readTreeVersion(overlayRoot);
+  const previousVersion = readTreeVersion(backup);
+
+  // 当前即内置、且无上一版本可还原：无事可做（服务未起则顺手拉起）
+  if (!hasOverlay && !previousVersion) {
+    if (dshWebServer && dshWebServer.state !== 'running') {
+      try { return { ok: true, already: true, mode: 'builtin', ...(await startDshWeb()) }; }
+      catch (e) { return { ok: false, error: e.message }; }
+    }
+    return { ok: true, already: true, mode: 'builtin' };
+  }
+
+  if (dshRuntimeBusy() && !force) {
+    return {
+      ok: false,
+      busy: true,
+      error: previousVersion
+        ? 'dsh 工作台正在运行，还原到上一版本将重启服务并中断当前会话，请确认后继续'
+        : 'dsh 工作台正在运行，恢复内置版本将重启服务，请确认后继续',
+    };
+  }
+  try {
+    if (dshWebServer) { try { await dshWebServer.stop(); } catch (_) {} }
+    if (dshRuntime) { try { await dshRuntime.shutdown(); } catch (_) {} dshRuntime = null; }
+
+    let mode;
+    if (hasOverlay && previousVersion) {
+      // 相邻两版互换：overlay → .swap，.old → overlay，.swap → .old
+      await fs.promises.rm(swap, { recursive: true, force: true });
+      await fs.promises.rename(overlayRoot, swap);
+      await fs.promises.rename(backup, overlayRoot);
+      await fs.promises.rename(swap, backup);
+      mode = 'previous';
+    } else if (hasOverlay) {
+      // 无上一版本备份：删除升级版，resolveDshBin 自动回退内置
+      await fs.promises.rm(overlayRoot, { recursive: true, force: true });
+      mode = 'builtin';
+    } else {
+      // 异常态兜底：仅存在 .old（overlay 缺失）→ 直接启用备份版本
+      await fs.promises.rename(backup, overlayRoot);
+      mode = 'previous';
+    }
+    setDshOverlayDir(overlayRoot);
+    const r = await startDshWeb();
+    const info = getDshVersionInfo();
+    return {
+      ok: true,
+      ...r,
+      mode,
+      version: info.activeVersion || null,
+      previousVersion: getDshPreviousVersion(),
+    };
+  } catch (e) {
+    setDshOverlayDir(overlayRoot);
+    try { await startDshWeb(); } catch (_) {}
+    return { ok: false, error: e.message };
+  }
+});
+
+// 应用退出前清理 dsh 运行时（sdk + web）
 app.on('before-quit', () => {
   if (dshRuntime) {
     dshRuntime.shutdown().catch(() => {});
+  }
+  if (dshWebServer) {
+    dshWebServer.stop().catch(() => {});
   }
 });
 
@@ -6078,6 +7279,32 @@ ipcMain.handle('clear-api-key', async () => {
   setSetting('highvol_base_url', '');
   setSetting('highvol_model', '');
   return { success: true };
+});
+
+// 重置 LLM 配置为内置默认：恢复内置密钥/Base URL（来自打包 app-config.json 的 seedSettings），
+// 清除用户自定义模型、每日限制与大用量配置，使 getAPIConfig() 回到出厂回退逻辑。
+ipcMain.handle('reset-api-config', async () => {
+  const seeds = loadBundledSeedSettings();
+  setSetting('api_key', seeds.api_key || DEFAULT_API_KEY || '');
+  setSetting('api_base_url', seeds.api_base_url || DEFAULT_BASE_URL);
+  setSetting('api_model', '');
+  setSetting('api_daily_limit', '');
+  setSetting('highvol_api_key', '');
+  setSetting('highvol_base_url', '');
+  setSetting('highvol_model', '');
+  // 重置后的内置 LLM key 同样是 dsh 的退阶来源，同步重启 dsh 运行态（防抖）
+  await dshConfigSync.applyConfigChange();
+  const config = getAPIConfig();
+  const highVolConfig = getHighVolLLMConfig();
+  return {
+    success: true,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    dailyLimit: config.dailyLimit,
+    isCustomKey: config.isCustomKey,
+    highvolBaseUrl: highVolConfig.baseUrl,
+    highvolModel: highVolConfig.model,
+  };
 });
 
 // 测试 LLM API 连通性（验证 URL + Key + Model 是否配对正确）
@@ -6687,7 +7914,7 @@ async function handleLogout(clearToken = true) {
   stopNotificationPolling();
   // 停止配置轮询
   stopConfigPolling();
-  authState = { isLoggedIn: false, token: null, user: null, env, forceLocalConfig: false };
+  authState = { isLoggedIn: false, provider: null, token: null, user: null, env, forceLocalConfig: false };
   remoteConfig = null;  // 清空内存中的服务器配置（ADP/LLM key 等随 remoteConfig 一起清空）
 
   if (clearToken) {
@@ -6695,17 +7922,44 @@ async function handleLogout(clearToken = true) {
     deleteSetting('auth_token');
     deleteSetting('auth_user');
     deleteSetting('auth_remember_me');
+    deleteSetting('auth_provider');
   }
 
   // 通知渲染进程：配置已清空（让设置页面不再显示云端 key）
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('auth:changed', { isLoggedIn: false });
+    mainWindow.webContents.send('auth:changed', { isLoggedIn: false, provider: null });
     mainWindow.webContents.send('config:updated', {
       api: null,
       adp: null,
       forceLocalConfig: false,
       reason: 'logout'
     });
+  }
+}
+
+// ===== 本地会话建立 / 注销（与远端字段完全隔离） =====
+async function establishLocalSession(user, rememberMe) {
+  const env = authState.env;
+  stopNotificationPolling();
+  stopConfigPolling();
+  remoteConfig = null;
+  authState = { isLoggedIn: true, provider: 'local', token: null, user, env, forceLocalConfig: false };
+  setSetting('auth_provider', 'local');
+  setSetting('local_user_id', user.id);
+  setSetting('local_remember_me', rememberMe ? '1' : '0');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auth:changed', { isLoggedIn: true, provider: 'local', user });
+  }
+}
+
+async function handleLocalLogout() {
+  const env = authState.env;
+  authState = { isLoggedIn: false, provider: null, token: null, user: null, env, forceLocalConfig: false };
+  deleteSetting('auth_provider');
+  deleteSetting('local_user_id');
+  deleteSetting('local_remember_me');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auth:changed', { isLoggedIn: false, provider: null });
   }
 }
 
@@ -6747,6 +8001,33 @@ function stopConfigPolling() {
 
 // 启动时自动登录
 async function autoLogin() {
+  // 本地会话分支（仅在功能开关打开时）：无网络，按 id 恢复
+  if (FEATURE_FLAGS.localAuth && getSetting('auth_provider') === 'local') {
+    const remember = getSetting('local_remember_me') === '1';
+    if (!remember) {
+      deleteSetting('auth_provider');
+      deleteSetting('local_user_id');
+      deleteSetting('local_remember_me');
+      console.log('[Auth] Local remember me disabled, locked');
+      return;
+    }
+    const id = getSetting('local_user_id');
+    const user = id ? localAuthStore.getById(id) : null;
+    if (user) {
+      authState = { isLoggedIn: true, provider: 'local', token: null, user, env: authState.env, forceLocalConfig: false };
+      console.log('[Auth] Local auto login:', user.username);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('auth:changed', { isLoggedIn: true, provider: 'local', user });
+      }
+    } else {
+      deleteSetting('auth_provider');
+      deleteSetting('local_user_id');
+      deleteSetting('local_remember_me');
+      console.log('[Auth] Local user missing, locked');
+    }
+    return;
+  }
+
   const token = getSetting('auth_token');
   const userStr = getSetting('auth_user');
   const savedEnv = getSetting('auth_env') || 'beta';
@@ -6790,7 +8071,7 @@ async function autoLogin() {
         });
       }
       // 自动登录成功通知
-      showNotification('忆境 Memora', `欢迎回来，${authState.user?.name || authState.user?.email || ''}！`);
+      showNotification('Memora Vault', `欢迎回来，${authState.user?.name || authState.user?.email || ''}！`);
       // 上报自动登录活动
       await reportLoginActivity(!!remoteConfig);
       // 拉取服务端通知并显示
@@ -6798,7 +8079,7 @@ async function autoLogin() {
       if (serverNotifs.length > 0) {
         const unread = serverNotifs.filter(n => !n.read);
         if (unread.length > 0) {
-          showNotification('忆境 Memora', `你有 ${unread.length} 条未读通知`);
+          showNotification('Memora Vault', `你有 ${unread.length} 条未读通知`);
         }
         // 通知渲染进程
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -6882,12 +8163,14 @@ ipcMain.handle('auth:login', async (event, { account, password, env, rememberMe 
 
   // 登录成功 —— 保存状态
   authState.isLoggedIn = true;
+  authState.provider = 'remote';
   authState.token = data.token;
   authState.user = data.user;
   authState.forceLocalConfig = false;
 
   setSetting('auth_token', data.token);
   setSetting('auth_user', JSON.stringify(data.user));
+  setSetting('auth_provider', 'remote');
   setSetting('auth_env', authState.env);
   setSetting('auth_force_local', '0');
   setSetting('auth_remember_me', rememberMe !== false ? '1' : '0');
@@ -6913,7 +8196,7 @@ ipcMain.handle('auth:login', async (event, { account, password, env, rememberMe 
 
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('auth:changed', { isLoggedIn: true, user: data.user, env: authState.env });
+        mainWindow.webContents.send('auth:changed', { isLoggedIn: true, provider: 'remote', user: data.user, env: authState.env });
       }
     } catch (e) { /* ignore */ }
 
@@ -6922,7 +8205,7 @@ ipcMain.handle('auth:login', async (event, { account, password, env, rememberMe 
       if (serverNotifs.length > 0) {
         const unread = serverNotifs.filter(n => !n.read);
         if (unread.length > 0) {
-          showNotification('忆境 Memora', `你有 ${unread.length} 条未读通知`);
+          showNotification('Memora Vault', `你有 ${unread.length} 条未读通知`);
         }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('notifications:updated', { notifications: serverNotifs, unreadCount: unread.length });
@@ -7018,7 +8301,7 @@ ipcMain.handle('auth:register', async (event, { username, mobile, sms_code, name
               adp: remoteConfig?.adp || null,
               forceLocalConfig: false
             });
-            mainWindow.webContents.send('auth:changed', { isLoggedIn: true, user: data.user, env: authState.env });
+            mainWindow.webContents.send('auth:changed', { isLoggedIn: true, provider: 'remote', user: data.user, env: authState.env });
           }
         } catch (e) { /* ignore */ }
         try { await reportLoginActivity(!!remoteConfig); } catch (e) { /* ignore */ }
@@ -7079,6 +8362,10 @@ ipcMain.handle('auth:get-state', async () => {
   const server = getAuthServer();
   return {
     isLoggedIn: authState.isLoggedIn,
+    provider: authState.provider || null,
+    localAuthEnabled: FEATURE_FLAGS.localAuth === true,
+    // 已注册本地用户时，渲染层启动必须先通过本地登录
+    hasLocalUsers: FEATURE_FLAGS.localAuth === true && localAuthStore.hasUsers(),
     token: authState.token || null,
     user: authState.user,
     env: authState.env || 'beta',
@@ -7226,1127 +8513,6 @@ ipcMain.handle('notifications:mark-all-read', async () => {
   return await markAllNotificationsRead();
 });
 
-// ===== 云端同步 IPC =====
-
-const SYNC_API_BASE = '/memora/sync';
-
-// 服务端 TEXT 列字段：客户端发送时若为数组/对象必须序列化为 JSON 字符串
-// 否则 sqlite 写入会报错导致 HTTP 500
-const SYNC_TEXT_FIELDS = new Set([
-  'pomodoro_sessions', 'reminders', 'tags', 'extra',
-  'attachments', 'metadata', 'context'
-]);
-
-/**
- * 兜底序列化：递归扫描 push body，将 TEXT 字段的非字符串值转为 JSON 字符串
- * 同时去除 undefined 字段（JSON.stringify 会丢但显式去掉更安全）
- */
-function sanitizeSyncPayload(body) {
-  if (!body || typeof body !== 'object') return body;
-  // 仅处理 changes 段（push/full 的数据载荷）
-  if (body.changes && typeof body.changes === 'object') {
-    for (const [type, items] of Object.entries(body.changes)) {
-      if (!Array.isArray(items)) continue;
-      body.changes[type] = items.map(item => {
-        if (!item || typeof item !== 'object') return item;
-        const cleaned = {};
-        for (const [k, v] of Object.entries(item)) {
-          if (v === undefined) continue;
-          // TEXT 字段强制字符串
-          if (SYNC_TEXT_FIELDS.has(k) && v !== null && typeof v !== 'string') {
-            try {
-              cleaned[k] = JSON.stringify(v);
-            } catch {
-              cleaned[k] = String(v);
-            }
-          } else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
-            // 其他对象字段也兜底序列化（除了已知的纯标量字段）
-            // 但保留 base_revision、id 等基础字段不变
-            cleaned[k] = JSON.stringify(v);
-          } else if (Array.isArray(v)) {
-            // 任何未知的数组字段也序列化（防止服务端 TEXT 字段未列入白名单）
-            cleaned[k] = JSON.stringify(v);
-          } else {
-            cleaned[k] = v;
-          }
-        }
-        return cleaned;
-      });
-    }
-  }
-  return body;
-}
-
-async function syncApiRequest(path, options = {}) {
-  if (!authState.isLoggedIn || !authState.token) {
-    return { ok: false, error: 'Not authenticated' };
-  }
-  const server = getAuthServer();
-  const baseUrl = server.configUrl || server.authUrl;
-  const url = `${baseUrl}${SYNC_API_BASE}${path}`;
-
-  // 兜底：对发送数据做字段安全处理，防止 TEXT 列收到数组/对象
-  const safeBody = options.body ? sanitizeSyncPayload(options.body) : undefined;
-
-  try {
-    const res = await fetch(url, {
-      method: options.method || 'POST',
-      headers: {
-        'Authorization': `Bearer ${authState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: safeBody ? JSON.stringify(safeBody) : undefined
-    });
-
-    if (res.status === 401) {
-      console.warn('[Sync] Token expired');
-      return { ok: false, error: 'Token expired' };
-    }
-
-    if (res.status === 403) {
-      const data = await res.json().catch(() => ({}));
-      return { ok: false, error: data.code || 'DEVICE_DEACTIVATED', status: 403 };
-    }
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      console.error('[Sync] API error:', res.status, text.substring(0, 500));
-      // 尝试解析服务端错误消息
-      let serverMsg = `HTTP ${res.status}`;
-      try {
-        const errJson = JSON.parse(text);
-        if (errJson.error || errJson.message) serverMsg = errJson.error || errJson.message;
-      } catch {}
-      return { ok: false, error: serverMsg, status: res.status };
-    }
-
-    return await res.json();
-  } catch (err) {
-    console.error('[Sync] Network error:', err.message);
-    return { ok: false, error: err.message };
-  }
-}
-
-// ===== 图片同步辅助函数 =====
-
-/**
- * 上传图片文件到服务端
- * 使用 https/http 模块替代 fetch，确保 form-data 流式上传兼容性
- * @param {string} localPath - 本地图片绝对路径
- * @returns {Object} { ok, uploaded: [{ id, server_path, image_hash, width, height, ... }] }
- */
-async function uploadNoteImage(localPath) {
-  if (!authState.isLoggedIn || !authState.token) {
-    return { ok: false, error: 'Not authenticated' };
-  }
-  if (!fs.existsSync(localPath)) {
-    return { ok: false, error: 'File not found: ' + localPath };
-  }
-
-  const server = getAuthServer();
-  const baseUrl = server.configUrl || server.authUrl;
-  const url = `${baseUrl}${SYNC_API_BASE}/notes/images/upload`;
-
-  try {
-    // 直接使用 http 模块上传（Node.js fetch 不兼容 form-data npm 包的 stream body，
-    // 导致 "Unexpected end of form" 500 错误，所以不走 fetch）
-    const result = await _uploadNoteImageViaHttp(url, localPath, authState.token);
-
-    if (result && result.ok && result.uploaded?.length > 0) {
-      console.log('[Sync] Image uploaded:', result.uploaded.map(i => i.server_path));
-    } else {
-      console.warn('[Sync] Image upload response unexpected:', JSON.stringify(result)?.substring(0, 200));
-    }
-    return result;
-  } catch (err) {
-    console.error('[Sync] Image upload error:', err.message, err.stack?.split('\n')[1]);
-    return { ok: false, error: err.message };
-  }
-}
-
-/**
- * 使用 http/https 模块上传图片（fetch 降级方案）
- */
-function _uploadNoteImageViaHttp(url, localPath, token) {
-  return new Promise((resolve, reject) => {
-    const parsedUrl = new URL(url);
-    const httpModule = parsedUrl.protocol === 'https:' ? require('https') : require('http');
-
-    const form = new FormData();
-    form.append('images', fs.createReadStream(localPath));
-    // 🔧 修复：使用同步引擎注册的 device_id，而非 getDeviceFingerprint()
-    // getDeviceFingerprint() 生成 mac_xxx_ip_xxx 格式，与注册的 pc_xxx 格式不匹配
-    // 导致 requireActiveDevice 中间件返回 404（设备未注册）
-    const deviceIdForUpload = syncDeviceId || getDeviceFingerprint();
-    form.append('device_id', deviceIdForUpload);
-
-    const options = {
-      hostname: parsedUrl.hostname,
-      port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-      path: parsedUrl.pathname + parsedUrl.search,
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        ...form.getHeaders()
-      }
-    };
-
-    const req = httpModule.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
-        try {
-          if (res.statusCode >= 400) {
-            console.error('[Sync] Image upload HTTP fallback error:', res.statusCode, data.substring(0, 300));
-            resolve({ ok: false, error: `HTTP ${res.statusCode}` });
-            return;
-          }
-          const result = JSON.parse(data);
-          resolve(result);
-        } catch (e) {
-          reject(new Error('Parse response failed: ' + e.message));
-        }
-      });
-    });
-
-    req.on('error', (e) => {
-      reject(new Error('HTTP request failed: ' + e.message));
-    });
-
-    // 设置超时 30 秒
-    req.setTimeout(30000, () => {
-      req.destroy();
-      reject(new Error('Upload timeout (30s)'));
-    });
-
-    form.pipe(req);
-  });
-}
-
-/**
- * 上传 base64 data URL 图片到服务器
- * @param {string} dataUrl - base64 data URL (data:image/png;base64,...)
- * @returns {Promise<{ok:boolean, server_url?:string, error?:string}>}
- */
-async function uploadBase64Image(dataUrl) {
-  try {
-    // 解析 data URL
-    const match = dataUrl.match(/^data:image\/(\w+);base64,(.+)$/);
-    if (!match) return { ok: false, error: 'Invalid data URL' };
-
-    const ext = match[1] === 'jpeg' ? 'jpg' : (match[1] || 'png');
-    const base64Data = match[2];
-    const buffer = Buffer.from(base64Data, 'base64');
-
-    // 写入临时文件
-    const tmpDir = app.getPath('temp');
-    const tmpFile = path.join(tmpDir, `memora_html_img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`);
-    fs.writeFileSync(tmpFile, buffer);
-
-    try {
-      // 上传到服务器
-      const result = await uploadNoteImage(tmpFile);
-      if (result.ok && result.uploaded?.length > 0) {
-        const server = getAuthServer();
-        const baseUrl = server.configUrl || server.authUrl;
-        const serverPath = result.uploaded[0].server_path;
-        const fullUrl = `${baseUrl}/memora/uploads/note-images/${serverPath}`;
-        return { ok: true, server_url: fullUrl };
-      }
-      return { ok: false, error: result.error || 'Upload failed' };
-    } finally {
-      // 清理临时文件
-      try { fs.unlinkSync(tmpFile); } catch (e) { /* ignore */ }
-    }
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-}
-
-/**
- * 处理 htmlContent 中的 base64 图片：提取 → 上传 → 替换为服务端 URL
- * @param {string} htmlContent - 原始 HTML 内容
- * @returns {Promise<string>} 处理后的 HTML（base64 图片替换为服务端 URL）
- */
-async function processHtmlContentForSync(htmlContent) {
-  if (!htmlContent || !htmlContent.includes('data:image')) return htmlContent;
-
-  // 提取所有 base64 图片
-  const imgRegex = /<img([^>]*?)src=["'](data:image\/[^"']+)["']([^>]*?)>/gi;
-  const matches = [];
-  let m;
-  while ((m = imgRegex.exec(htmlContent)) !== null) {
-    matches.push({ full: m[0], pre: m[1], dataUrl: m[2], post: m[3] });
-  }
-
-  if (matches.length === 0) return htmlContent;
-
-  console.log(`[Sync] Processing ${matches.length} base64 images in htmlContent...`);
-
-  // 并行上传（限制并发数）
-  const CONCURRENCY = 3;
-  for (let i = 0; i < matches.length; i += CONCURRENCY) {
-    const batch = matches.slice(i, i + CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (match) => {
-        const uploadResult = await uploadBase64Image(match.dataUrl);
-        return { match, uploadResult };
-      })
-    );
-
-    for (const { match, uploadResult } of results) {
-      if (uploadResult.ok && uploadResult.server_url) {
-        // 替换为服务端 URL
-        const newImg = `<img${match.pre}src="${uploadResult.server_url}"${match.post}>`;
-        htmlContent = htmlContent.replace(match.full, newImg);
-        console.log('[Sync] ✅ Base64 image uploaded →', uploadResult.server_url.substring(0, 80) + '...');
-      } else {
-        // 上传失败：保留图片标签但用占位符标记（比直接删除好，至少用户知道这里原本有图）
-        const newImg = `<img${match.pre}src="" data-upload-failed="true" alt="图片上传失败"${match.post}>`;
-        htmlContent = htmlContent.replace(match.full, newImg);
-        console.warn('[Sync] ⚠️ Base64 image upload failed:', uploadResult.error);
-      }
-    }
-  }
-
-  return htmlContent;
-}
-
-/**
- * 从服务端下载图片文件
- * @param {string} imageId - 图片 ID（img_xxx）
- * @param {string} savePath - 本地保存绝对路径
- * @returns {Object} { ok, size, path }
- */
-async function downloadNoteImage(imageId, savePath) {
-  if (!authState.isLoggedIn || !authState.token) {
-    return { ok: false, error: 'Not authenticated' };
-  }
-
-  const server = getAuthServer();
-  const baseUrl = server.configUrl || server.authUrl;
-  const url = `${baseUrl}${SYNC_API_BASE}/notes/images/${imageId}/download`;
-
-  try {
-    const res = await fetch(url, {
-      headers: { 'Authorization': `Bearer ${authState.token}` }
-    });
-
-    if (!res.ok) {
-      return { ok: false, error: `HTTP ${res.status}` };
-    }
-
-    const buffer = Buffer.from(await res.arrayBuffer());
-    // 确保目录存在
-    fs.mkdirSync(path.dirname(savePath), { recursive: true });
-    fs.writeFileSync(savePath, buffer);
-    console.log('[Sync] Image downloaded:', imageId, `(${(buffer.length / 1024).toFixed(1)}KB)`);
-    return { ok: true, size: buffer.length, path: savePath };
-  } catch (err) {
-    console.error('[Sync] Image download error:', err.message);
-    return { ok: false, error: err.message };
-  }
-}
-
-/**
- * 删除服务端图片
- * @param {string} imageId - 图片 ID
- */
-async function deleteNoteImage(imageId) {
-  if (!authState.isLoggedIn || !authState.token) {
-    return { ok: false, error: 'Not authenticated' };
-  }
-
-  try {
-    return await syncApiRequest(`/notes/images/${imageId}`, { method: 'DELETE' });
-  } catch (err) {
-    console.error('[Sync] Image delete error:', err.message);
-    return { ok: false, error: err.message };
-  }
-}
-
-/**
- * 拉取图片元数据（增量）
- * @param {string} deviceId
- * @param {number} sinceRevision
- */
-async function pullNoteImageMeta(deviceId, sinceRevision = 0) {
-  return await syncApiRequest('/notes/images/sync-pull', {
-    body: { device_id: deviceId, since_revision: sinceRevision }
-  });
-}
-
-/**
- * 批量获取图片元数据
- * @param {string[]} imageIds
- */
-async function batchGetNoteImageMeta(imageIds) {
-  if (!imageIds || imageIds.length === 0) return { ok: true, images: [] };
-  return await syncApiRequest('/notes/images/batch-download', {
-    body: { image_ids: imageIds.slice(0, 50) }
-  });
-}
-
-/**
- * 判断 image_path 是否为服务端路径（非本地路径）
- * 服务端路径格式：{userId}/{filename}，不以 images/ 开头
- * 本地路径格式：images/{filename}
- */
-function isServerImagePath(imagePath) {
-  return imagePath && !imagePath.startsWith('images/') && !imagePath.startsWith('/');
-}
-
-/**
- * 获取本地图片存储目录
- */
-function getNotebookImagesDir() {
-  return path.join(app.getPath('userData'), 'notebook', 'images');
-}
-
-/**
- * 从服务端 image_path 解析出本地应保存的文件名
- * server_path: "user_001/1718012345678_a1b2c3d4.png" → local filename
- */
-function serverPathToLocalFilename(serverPath) {
-  if (!serverPath) return null;
-  // 用服务端路径的文件名部分，加前缀区分来源
-  const parts = serverPath.split('/');
-  const filename = parts[parts.length - 1];
-  return `sync_${filename}`;
-}
-
-// 注册设备
-ipcMain.handle('sync:register-device', async (event, data) => {
-  console.log('[Sync] Register device:', data.device_id);
-  if (data.device_id) syncDeviceId = data.device_id;
-  return await syncApiRequest('/device/register', { body: data });
-});
-
-// 获取设备列表
-ipcMain.handle('sync:get-device-list', async () => {
-  return await syncApiRequest('/device/list', { method: 'GET' });
-});
-
-// 停用设备
-ipcMain.handle('sync:deactivate-device', async (event, data) => {
-  return await syncApiRequest('/device/deactivate', { body: data });
-});
-
-// 全量同步
-ipcMain.handle('sync:full', async (event, data) => {
-  console.log('[Sync] Full sync, device:', data.device_id, ', since:', data.since);
-  // 保存同步 device_id（图片上传等场景需要）
-  if (data.device_id) syncDeviceId = data.device_id;
-
-  // 增量过滤辅助：根据 since 时间过滤本地变更
-  // - since 为 epoch（首次同步）→ 返回全部
-  // - 有 since → 只返回 updated_at > since 或 revision=0（新建未推送）的记录
-  // - 没有 updated_at 的记录默认包含（避免漏传）
-  const FIRST_SYNC_THRESHOLD_MS = 365 * 24 * 60 * 60 * 1000; // since 距今超过 1 年视为首次
-  const sinceMs = data.since ? new Date(data.since).getTime() : 0;
-  const isFirstSync = !sinceMs || (Date.now() - sinceMs > FIRST_SYNC_THRESHOLD_MS);
-  function filterIncremental(items, getUpdatedAt, getRevision) {
-    if (isFirstSync) return items;
-    return items.filter(item => {
-      const rev = getRevision ? getRevision(item) : (item.revision || 0);
-      if (rev === 0) return true; // 新建未推送过的必须传
-      const ua = getUpdatedAt ? getUpdatedAt(item) : (item.updated_at || item.updatedAt);
-      if (!ua) return true; // 无时间戳的保险起见传
-      return new Date(ua).getTime() > sinceMs;
-    });
-  }
-  console.log('[Sync] Incremental mode:', !isFirstSync, '(since:', data.since, ')');
-
-  // 🔧 图片上传重试：在收集笔记前，先尝试上传所有未上传的图片笔记
-  // 这些图片在 saveClipboardImage 时可能上传失败（网络断开等），现在重试
-  try {
-    if (notebook && authState.isLoggedIn && authState.token) {
-      const imagesDir = path.join(app.getPath('userData'), 'notebook', 'images');
-      const pendingNotes = (Array.isArray(notebook.notes) ? notebook.notes : [])
-        .filter(n => n.category === 'image' && n.imagePath && n.imagePath.startsWith('images/') && !n.serverImagePath);
-      if (pendingNotes.length > 0) {
-        console.log('[Sync] Retrying upload for', pendingNotes.length, 'pending image notes...');
-        for (const n of pendingNotes) {
-          try {
-            const absPath = path.join(imagesDir, n.imagePath.replace('images/', ''));
-            if (fs.existsSync(absPath)) {
-              const uploadResult = await uploadNoteImage(absPath);
-              if (uploadResult.ok && uploadResult.uploaded?.length > 0) {
-                n.serverImagePath = uploadResult.uploaded[0].server_path;
-                console.log('[Sync] ✅ Retried upload for note', n.id, '→', n.serverImagePath);
-              } else {
-                console.warn('[Sync] ⚠️ Retry upload failed for note', n.id, ':', uploadResult.error);
-              }
-            }
-          } catch (e) {
-            console.warn('[Sync] ⚠️ Retry upload error for note', n.id, ':', e.message);
-          }
-        }
-        notebook.saveNotes();
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Image retry batch failed:', e.message);
-  }
-
-  // 补充渲染进程无法直接获取的数据（notes/knowledge/tasks 从数据库补充）
-  console.log('[Sync] Data source check: db exists=', !!db, 'db.data=', !!db?.data, 'tasks count=', db?.data?.tasks?.length || 0, 'changes keys=', Object.keys(data.changes || {}));
-
-  // Tasks（独立 try-catch）
-  try {
-    if (data.changes && !data.changes.tasks && db && db.data && Array.isArray(db.data.tasks) && db.data.tasks.length > 0) {
-      const dbTasks = db.data.tasks;
-      // 增量过滤：仅上传 updated_at > since 或 revision=0 的 tasks
-      const changedTasks = filterIncremental(dbTasks, t => t.updatedAt || t.createdAt, t => t.revision);
-      console.log('[Sync] Tasks total:', dbTasks.length, '→ changed:', changedTasks.length);
-      if (changedTasks.length > 0) {
-        data.changes.tasks = changedTasks.map(t => ({
-          id: t.id,
-          base_revision: t.revision || 0,
-          title: t.title || '',
-          description: t.description || '',
-          status: t.status || 'pending',
-          priority: t.priority || 'medium',
-          due_date: t.dueDate || null,
-          estimated_duration: t.estimatedDuration || null,
-          actual_duration: t.actualDuration || null,
-          pomodoro_sessions: t.pomodoroSessions ? (typeof t.pomodoroSessions === 'string' ? t.pomodoroSessions : JSON.stringify(t.pomodoroSessions)) : null,
-          reminders: t.reminders ? (typeof t.reminders === 'string' ? t.reminders : JSON.stringify(t.reminders)) : null,
-          completed_at: t.completedAt || null,
-          extra: JSON.stringify({
-            category: t.category || '',
-            tags: t.tags || [],
-            source: t.source || '',
-            rawText: t.rawText || '',
-            calendarEventId: t.calendarEventId || ''
-          }),
-          created_at: t.createdAt || null,
-          updated_at: t.updatedAt || t.createdAt || null
-        }));
-        console.log('[Sync] Supplemented', changedTasks.length, 'tasks from local DB');
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Failed to collect tasks from local DB:', e.message);
-  }
-
-  // Notes（独立 try-catch，使用 notebook.notes 而非不存在的 search 方法）
-  try {
-    if (notebook && data.changes && !data.changes.notes) {
-      const allNotes = Array.isArray(notebook.notes) ? notebook.notes : [];
-      // 增量过滤
-      const changedNotes = filterIncremental(allNotes, n => n.updatedAt || n.createdAt, n => n.revision);
-      console.log('[Sync] Notes total:', allNotes.length, '→ changed:', changedNotes.length);
-      if (changedNotes.length > 0) {
-        data.changes.notes = await Promise.all(changedNotes
-          .filter(n => {
-            // 过滤无效图片笔记：category=image 但无 imagePath → 降级为 general 或跳过
-            if (n.category === 'image' && !n.imagePath) {
-              console.warn('[Sync] Skipping invalid image note (no imagePath):', n.id, n.title);
-              return false;
-            }
-            return true;
-          })
-          .map(async n => {
-            // 🔧 html_content 同步时：提取 base64 内嵌图片 → 上传到服务器 → 替换为服务端 URL
-            // 之前直接剥离 base64 导致富文本图片丢失，现在上传后保留图片可跨设备访问
-            let htmlContentForSync = n.htmlContent || '';
-            if (htmlContentForSync && htmlContentForSync.includes('data:image')) {
-              htmlContentForSync = await processHtmlContentForSync(htmlContentForSync);
-              // 上传成功后写回本地笔记，让本地也用 URL 版本（跨设备可访问）
-              if (htmlContentForSync !== n.htmlContent && notebook) {
-                notebook.updateNote(n.id, { htmlContent: htmlContentForSync });
-              }
-            }
-            // 🔧 修复：image_path 用服务端路径（用于远程访问），非本地路径
-            // 本地路径 images/xxx.png 在服务端无法解析，导致图片 404
-            // serverImagePath 在 saveClipboardImage 时设置（上传成功才有值）
-            // 如果 serverImagePath 为空但 imagePath 是本地路径，则留空等后续上传重试
-            const isLocalPath = n.imagePath && n.imagePath.startsWith('images/');
-            const imagePathForSync = n.serverImagePath || (isLocalPath ? '' : (n.imagePath || ''));
-            return {
-              id: n.id,
-              base_revision: n.revision || 0,
-              title: n.title || '',
-              content: n.content || '',
-              html_content: htmlContentForSync,
-              category: n.category || 'default',
-              tags: JSON.stringify(n.tags || []),
-              image_path: imagePathForSync,
-              image_hash: n.imageHash || '',
-              image_width: n.imageWidth || 0,
-              image_height: n.imageHeight || 0,
-              created_at: n.createdAt,
-              updated_at: n.updatedAt || n.createdAt
-            };
-          })
-        );
-        console.log('[Sync] Supplemented', changedNotes.length, 'notes (incremental)');
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Failed to collect notes:', e.message);
-  }
-
-  // Knowledge nodes（独立 try-catch，兼容不同 API）
-  try {
-    if (db && data.changes && !data.changes.knowledge_nodes) {
-      let nodes = [];
-      // 兼容不同的 DB API
-      if (typeof db.graphGetNodes === 'function') {
-        nodes = db.graphGetNodes({});
-      } else if (db.data && Array.isArray(db.data.knowledge_nodes)) {
-        nodes = db.data.knowledge_nodes;
-      }
-      // 增量过滤
-      const changedNodes = filterIncremental(nodes, n => n.updated_at || n.created_at, n => n.revision);
-      console.log('[Sync] Knowledge nodes total:', nodes.length, '→ changed:', changedNodes.length);
-      if (changedNodes.length > 0) {
-        data.changes.knowledge_nodes = changedNodes.map(n => ({
-          id: n.id,
-          base_revision: n.revision || 0,
-          name: n.name,
-          type: n.type,
-          domain: n.domain,
-          health: n.health,
-          extra: typeof n.extra === 'string' ? n.extra : JSON.stringify(n.extra || {}),
-          created_at: n.created_at,
-          updated_at: n.updated_at
-        }));
-        console.log('[Sync] Supplemented', changedNodes.length, 'knowledge_nodes (incremental)');
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Failed to collect knowledge_nodes:', e.message);
-  }
-
-  // Knowledge edges（独立 try-catch，兼容不同 API）
-  try {
-    if (db && data.changes && !data.changes.knowledge_edges) {
-      let edges = [];
-      if (typeof db.graphGetEdges === 'function') {
-        edges = db.graphGetEdges({});
-      } else if (db.data && Array.isArray(db.data.knowledge_edges)) {
-        edges = db.data.knowledge_edges;
-      }
-      // 增量过滤
-      const changedEdges = filterIncremental(edges, e => e.updated_at || e.created_at, e => e.revision);
-      console.log('[Sync] Knowledge edges total:', edges.length, '→ changed:', changedEdges.length);
-      if (changedEdges.length > 0) {
-        data.changes.knowledge_edges = changedEdges.map(e => ({
-          id: e.id,
-          base_revision: e.revision || 0,
-          source_id: e.source_id,
-          target_id: e.target_id,
-          type: e.type,
-          created_at: e.created_at,
-          updated_at: e.updated_at
-        }));
-        console.log('[Sync] Supplemented', changedEdges.length, 'knowledge_edges (incremental)');
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Failed to collect knowledge_edges:', e.message);
-  }
-
-  // Clipboard memories（独立 try-catch，兼容不同 API）
-  try {
-    if (memoryStore && data.changes && !data.changes.clipboard_memories) {
-      let memories = [];
-      if (typeof memoryStore.search === 'function') {
-        memories = memoryStore.search({ type: 'instant', limit: 1000 });
-      } else if (Array.isArray(memoryStore.memories)) {
-        memories = memoryStore.memories;
-      } else if (memoryStore.data && Array.isArray(memoryStore.data.memories)) {
-        memories = memoryStore.data.memories;
-      }
-      // 增量过滤（剪贴板用 created_at 时间戳）
-      const changedMemories = filterIncremental(memories, m => m.updated_at || m.created_at, m => m.revision);
-      console.log('[Sync] Clipboard memories total:', memories.length, '→ changed:', changedMemories.length);
-      if (changedMemories.length > 0) {
-        data.changes.clipboard_memories = changedMemories.map(m => ({
-          id: m.id,
-          base_revision: m.revision || 0,
-          content: m.content,
-          memory_type: m.type,
-          business_category: m.business_category,
-          confidence: m.confidence,
-          source: m.source || 'clipboard',
-          created_at: m.created_at
-        }));
-        console.log('[Sync] Supplemented', changedMemories.length, 'clipboard_memories (incremental)');
-      }
-    }
-  } catch (e) {
-    console.warn('[Sync] Failed to collect clipboard_memories:', e.message);
-  }
-
-  const changesSummary = Object.entries(data.changes || {}).map(([k, v]) => `${k}:${v?.length || 0}`).join(', ');
-  console.log('[Sync] Sending full sync request, changes:', changesSummary || 'empty');
-
-  // ===== 图片上传：扫描所有未上传的本地图片笔记 =====
-  // 不仅仅是 changes 中的笔记，还要扫描 notebook 中所有 imagePath 仍为本地路径的笔记
-  // 因为图片上传可能之前失败了（如服务端 note_images 表不存在时），需要重试
-  if (notebook) {
-    const allNotes = Array.isArray(notebook.notes) ? notebook.notes : [];
-    const imageNotesToUpload = allNotes.filter(n =>
-      (n.category === 'image' || n.imagePath) &&
-      n.imagePath &&
-      !isServerImagePath(n.imagePath)
-    );
-
-    if (imageNotesToUpload.length > 0) {
-      console.log('[Sync] Found', imageNotesToUpload.length, 'notes with local images to upload...');
-      console.log('[Sync] Image notes:', imageNotesToUpload.map(n => ({ id: n.id, path: n.imagePath, size: n.imageWidth + 'x' + n.imageHeight })));
-
-      for (const note of imageNotesToUpload) {
-        try {
-          const localAbsPath = path.join(app.getPath('userData'), 'notebook', note.imagePath);
-          if (!fs.existsSync(localAbsPath)) {
-            console.warn('[Sync] Image file not found locally, skip upload:', note.imagePath, '→ expected at:', localAbsPath);
-            // 本地文件丢失时，仍然推送笔记元数据（不含图片，但笔记本身是有价值的）
-            continue;
-          }
-
-          const fileStat = fs.statSync(localAbsPath);
-          console.log('[Sync] Uploading image for note', note.id, '| file:', note.imagePath, '| size:', (fileStat.size / 1024).toFixed(1), 'KB');
-
-          const uploadResult = await uploadNoteImage(localAbsPath);
-          if (uploadResult.ok && uploadResult.uploaded?.length > 0) {
-            const imgInfo = uploadResult.uploaded[0];
-            // 注意：不更新本地笔记的 imagePath！本地笔记始终用本地路径（images/xxx.png）
-            // 仅更新宽高等元数据
-            notebook.updateNote(note.id, {
-              imageHash: imgInfo.image_hash || note.imageHash,
-              imageWidth: imgInfo.width || note.imageWidth,
-              imageHeight: imgInfo.height || note.imageHeight,
-            });
-            console.log('[Sync] ✅ Image uploaded for note', note.id, '→', imgInfo.server_path, '(local note keeps local path)');
-
-            // 同时确保这条笔记的变更被推送到服务端（更新 image_path 字段）
-            if (data.changes.notes) {
-              const existingIdx = data.changes.notes.findIndex(n => n.id === note.id);
-              if (existingIdx >= 0) {
-                data.changes.notes[existingIdx].image_path = imgInfo.server_path;
-                data.changes.notes[existingIdx].image_hash = imgInfo.image_hash || '';
-                data.changes.notes[existingIdx].image_width = imgInfo.width || 0;
-                data.changes.notes[existingIdx].image_height = imgInfo.height || 0;
-              }
-            } else {
-              // 没有在 changes 中：强制添加这条笔记的变更
-              if (!data.changes.notes) data.changes.notes = [];
-              // 🔧 提取 base64 内嵌图片 → 上传到服务器 → 替换为服务端 URL
-              let pushHtmlContent = note.htmlContent || '';
-              if (pushHtmlContent && pushHtmlContent.includes('data:image')) {
-                pushHtmlContent = await processHtmlContentForSync(pushHtmlContent);
-              }
-              data.changes.notes.push({
-                id: note.id,
-                base_revision: note.revision || 0,
-                title: note.title || '',
-                content: note.content || '',
-                html_content: pushHtmlContent,
-                category: note.category || 'default',
-                tags: JSON.stringify(note.tags || []),
-                image_path: imgInfo.server_path,
-                image_hash: imgInfo.image_hash || '',
-                image_width: imgInfo.width || 0,
-                image_height: imgInfo.height || 0,
-                created_at: note.createdAt,
-                updated_at: new Date().toISOString()
-              });
-            }
-          } else {
-            console.warn('[Sync] ⚠️ Image upload failed for note', note.id, ':', uploadResult.error);
-            // 图片上传失败时：仍然推送笔记元数据（带本地 image_path），下次 fullSync 会重试上传并更新
-          }
-        } catch (e) {
-          console.warn('[Sync] ⚠️ Image upload error for note', note.id, ':', e.message);
-          // 异常时也推送笔记元数据
-        }
-      }
-    }
-  }
-
-  // 如果设备未注册，先自动注册
-  if (data.device_id) {
-    try {
-      const regResult = await syncApiRequest('/device/register', {
-        body: {
-          device_id: data.device_id,
-          platform: data.platform || 'electron',
-          device_name: `PC (${process.platform})`,
-          app_version: APP_VERSION
-        }
-      });
-      if (regResult && (regResult.registered || regResult.ok)) {
-        console.log('[Sync] Auto-registered device:', data.device_id);
-      }
-    } catch (e) {
-      console.warn('[Sync] Auto-register device failed (may already exist):', e.message);
-    }
-  }
-
-  let result = await syncApiRequest('/full', { body: data });
-
-  // 如果因设备未注册失败，注册后重试
-  if (result && result.error && (result.error.includes('设备未注册') || result.error.includes('not registered') || result.status === 403)) {
-    console.log('[Sync] Device not registered, registering and retrying...');
-    try {
-      await syncApiRequest('/device/register', {
-        body: {
-          device_id: data.device_id,
-          platform: data.platform || 'electron',
-          device_name: `PC (${process.platform})`,
-          app_version: APP_VERSION
-        }
-      });
-      result = await syncApiRequest('/full', { body: data });
-    } catch (e) {
-      console.warn('[Sync] Retry after register failed:', e.message);
-    }
-  }
-
-  // 适配服务端响应格式：result.pull.results.notes.records 而非 result.pulled.notes
-  const pulledResults = result?.pull?.results || result?.pulled || {};
-
-  // 同步成功后，将 pull 下来的 notes/knowledge 写入本地
-  if (result && result.ok && pulledResults) {
-    try {
-      // Notes
-      const pulledNotes = pulledResults.notes?.records || pulledResults.notes || [];
-      if (pulledNotes.length > 0 && notebook) {
-        // ===== 图片下载：收集需要下载的服务端图片 =====
-        const imageNotesToDownload = pulledNotes.filter(n =>
-          n.image_path && isServerImagePath(n.image_path)
-        );
-
-        if (imageNotesToDownload.length > 0) {
-          console.log('[Sync] Downloading', imageNotesToDownload.length, 'remote images...');
-          const imagesDir = getNotebookImagesDir();
-
-          // 先批量获取图片元数据，拿到 imageId → download_url 映射
-          // 从 image_path 无法直接得到 imageId，需要通过 sync-pull 或 batch-download
-          // 更简单的方案：直接用 image_path 中的文件名在服务端查找
-          // 但最可靠的是通过 note_images 表的 sync-pull 获取元数据
-
-          // 方案：逐个通过 image_path 构造下载 URL
-          // 服务端 image_path 格式: {userId}/{filename}
-          // 可以通过 GET /notes/images?note_id=xxx 获取图片 ID
-
-          for (const note of imageNotesToDownload) {
-            try {
-              // 检查本地是否已有该图片（通过 hash 判断）
-              const localFilename = serverPathToLocalFilename(note.image_path);
-              const localAbsPath = path.join(imagesDir, localFilename);
-
-              if (fs.existsSync(localAbsPath)) {
-                // 本地已有，跳过下载
-                // 更新笔记的 imagePath 指向本地路径
-                note.image_path = `images/${localFilename}`;
-                continue;
-              }
-
-              // 需要通过服务端 API 获取图片 ID 才能下载
-              // 方案1: 通过图片列表 API 按 note_id 查找
-              const imgListResult = await syncApiRequest(`/notes/images?note_id=${note.id}&limit=1`, { method: 'GET' });
-
-              if (imgListResult.ok && imgListResult.images?.length > 0) {
-                const imgMeta = imgListResult.images[0];
-                const downloadResult = await downloadNoteImage(imgMeta.id, localAbsPath);
-
-                if (downloadResult.ok) {
-                  // 下载成功，将笔记的 image_path 更新为本地路径
-                  note.image_path = `images/${localFilename}`;
-                  console.log('[Sync] Image downloaded for note', note.id);
-                } else {
-                  console.warn('[Sync] Image download failed for note', note.id, ':', downloadResult.error);
-                }
-              } else {
-                console.warn('[Sync] No image metadata found for note', note.id);
-              }
-            } catch (e) {
-              console.warn('[Sync] Image download error for note', note.id, ':', e.message);
-            }
-          }
-        }
-
-        // 写入笔记到本地
-        for (const note of pulledNotes) {
-          if (note.origin_device_id === data.device_id) continue;  // 防回声
-          if (note.deleted_at) continue;  // 已删除
-          try {
-            const existing = notebook.getNoteById(note.id);
-            if (!existing) {
-              // 解析 imagePath：如果服务端路径已下载到本地缓存，用本地路径
-              let addImagePath = note.image_path || '';
-              if (addImagePath && isServerImagePath(addImagePath)) {
-                const localFilename = serverPathToLocalFilename(addImagePath);
-                const localCachePath = path.join(app.getPath('userData'), 'notebook', 'images', localFilename);
-                if (fs.existsSync(localCachePath)) {
-                  addImagePath = `images/${localFilename}`;
-                }
-              }
-              notebook.addNote({
-                id: note.id,
-                title: note.title,
-                content: note.content,
-                htmlContent: note.html_content || '',
-                category: note.category,
-                tags: typeof note.tags === 'string' ? JSON.parse(note.tags) : (note.tags || []),
-                imagePath: addImagePath,
-                imageHash: note.image_hash || '',
-                imageWidth: note.image_width || 0,
-                imageHeight: note.image_height || 0,
-                revision: note.revision,
-                createdAt: note.created_at,
-                updatedAt: note.updated_at
-              });
-            } else if ((note.revision || 0) > (existing.revision || 0)) {
-              // imagePath 优先级：1.本地已有且文件存在的本地路径 2.已下载到本地的服务端路径 3.服务端路径
-              let resolvedImagePath = note.image_path || existing.imagePath || '';
-              if (existing.imagePath && !isServerImagePath(existing.imagePath)) {
-                // 本地已有有效的本地路径，保留它（确保本地显示正常）
-                const existingLocalAbs = path.join(app.getPath('userData'), 'notebook', existing.imagePath);
-                if (fs.existsSync(existingLocalAbs)) {
-                  resolvedImagePath = existing.imagePath;
-                }
-              } else if (note.image_path && isServerImagePath(note.image_path)) {
-                // 服务端路径 → 检查是否已下载到本地缓存
-                const localFilename = serverPathToLocalFilename(note.image_path);
-                const localCachePath = path.join(app.getPath('userData'), 'notebook', 'images', localFilename);
-                if (fs.existsSync(localCachePath)) {
-                  resolvedImagePath = `images/${localFilename}`;
-                }
-              }
-              // htmlContent 策略：本地 base64 版本优先保留（file:// 页面无法可靠加载 http:// 图片）
-              // 仅在本地没有 htmlContent 时才用服务端版本
-              const serverHtml = note.html_content || '';
-              const localHtml = existing.htmlContent || '';
-              const resolvedHtmlContent = localHtml || serverHtml;
-              notebook.updateNote(note.id, {
-                title: note.title,
-                content: note.content,
-                htmlContent: resolvedHtmlContent,
-                category: note.category,
-                tags: typeof note.tags === 'string' ? JSON.parse(note.tags) : (note.tags || []),
-                imagePath: resolvedImagePath,
-                imageHash: note.image_hash || existing.imageHash || '',
-                imageWidth: note.image_width || existing.imageWidth || 0,
-                imageHeight: note.image_height || existing.imageHeight || 0,
-                revision: note.revision,
-                updatedAt: note.updated_at
-              });
-            }
-          } catch (e) {
-            console.warn('[Sync] Failed to apply note:', note.id, e.message);
-          }
-        }
-      }
-
-      // Knowledge nodes
-      const pulledNodes = pulledResults.knowledge_nodes?.records || pulledResults.nodes || pulledResults.knowledge_nodes || [];
-      if (pulledNodes.length > 0 && db) {
-        for (const node of pulledNodes) {
-          if (node.origin_device_id === data.device_id) continue;
-          if (node.deleted_at) continue;
-          try {
-            db.upsertKnowledgeNode(node);
-          } catch (e) {
-            console.warn('[Sync] Failed to apply knowledge node:', node.id, e.message);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('[Sync] Failed to apply pulled data:', e.message);
-    }
-  }
-
-  return result;
-});
-
-// 推送（含图片上传：先尝试上传本地图片，成功则更新 image_path；失败也推送元数据，等 fullSync 重试）
-ipcMain.handle('sync:push', async (event, data) => {
-  // 保存同步 device_id
-  if (data.device_id) syncDeviceId = data.device_id;
-
-  // ===== 图片上传：扫描 changes.notes 中的图片笔记，上传本地图片 =====
-  if (data.changes?.notes?.length > 0 && notebook) {
-    const imageNotes = data.changes.notes.filter(n =>
-      (n.category === 'image' || n.image_path) && n.image_path && !isServerImagePath(n.image_path)
-    );
-
-    if (imageNotes.length > 0) {
-      console.log('[Sync:push] Found', imageNotes.length, 'notes with local images to upload before push...');
-
-      for (const note of imageNotes) {
-        try {
-          // image_path 是本地相对路径如 images/xxx.png → 拼接绝对路径
-          const localAbsPath = path.join(app.getPath('userData'), 'notebook', note.image_path);
-          if (!fs.existsSync(localAbsPath)) {
-            console.warn('[Sync:push] Local image file missing, still pushing note metadata:', note.id, note.image_path);
-            continue;
-          }
-
-          console.log('[Sync:push] Uploading image for note', note.id, '|', note.image_path);
-          const uploadResult = await uploadNoteImage(localAbsPath);
-
-          if (uploadResult.ok && uploadResult.uploaded?.length > 0) {
-            const imgInfo = uploadResult.uploaded[0];
-            // 更新 changes 中的 image_path 为服务端路径（推送到服务端用）
-            note.image_path = imgInfo.server_path;
-            note.image_hash = imgInfo.image_hash || note.image_hash || '';
-            note.image_width = imgInfo.width || note.image_width || 0;
-            note.image_height = imgInfo.height || note.image_height || 0;
-            // 更新本地笔记的 serverImagePath（用于后续 fullSync 推送）
-            notebook.updateNote(note.id, {
-              serverImagePath: imgInfo.server_path,
-              imageHash: imgInfo.image_hash || note.image_hash,
-              imageWidth: imgInfo.width || note.image_width,
-              imageHeight: imgInfo.height || note.image_height,
-            });
-            console.log('[Sync:push] ✅ Image uploaded →', imgInfo.server_path, '(local note keeps local path, serverImagePath saved)');
-          } else {
-            // 🔧 修复：上传失败时，将 image_path 设为空字符串，不让本地格式路径推送到服务器
-            // 服务器端用本地路径无法加载图片，空路径好过错误路径
-            note.image_path = '';
-            console.warn('[Sync:push] ⚠️ Image upload failed, clearing image_path to avoid server 404. Will retry on fullSync:', note.id, uploadResult.error);
-          }
-        } catch (e) {
-          // 异常：同样清空 image_path
-          note.image_path = '';
-          console.warn('[Sync:push] ⚠️ Image upload error, clearing image_path:', note.id, e.message);
-        }
-      }
-    }
-  }
-
-  return await syncApiRequest('/push', { body: data });
-});
-
-// 拉取
-ipcMain.handle('sync:pull', async (event, data) => {
-  return await syncApiRequest('/pull', { body: data });
-});
-
-// 解决冲突
-ipcMain.handle('sync:resolve', async (event, data) => {
-  return await syncApiRequest('/resolve', { body: data });
-});
-
-// 获取同步状态
-ipcMain.handle('sync:get-status', async () => {
-  return await syncApiRequest('/status', { method: 'GET' });
-});
-
-// ===== 图片同步专属 API =====
-
-// 上传图片文件
-ipcMain.handle('sync:upload-note-image', async (event, localPath) => {
-  return await uploadNoteImage(localPath);
-});
-
-// 下载图片文件
-ipcMain.handle('sync:download-note-image', async (event, imageId, savePath) => {
-  return await downloadNoteImage(imageId, savePath);
-});
-
-// 删除服务端图片
-ipcMain.handle('sync:delete-note-image', async (event, imageId) => {
-  return await deleteNoteImage(imageId);
-});
-
-// 拉取图片元数据
-ipcMain.handle('sync:pull-note-images', async (event, deviceId, sinceRevision) => {
-  return await pullNoteImageMeta(deviceId, sinceRevision || 0);
-});
-
-// 批量获取图片元数据
-ipcMain.handle('sync:batch-note-image-meta', async (event, imageIds) => {
-  return await batchGetNoteImageMeta(imageIds);
-});
-
-// 获取图片列表
-ipcMain.handle('sync:list-note-images', async (event, options = {}) => {
-  const params = new URLSearchParams();
-  if (options.page) params.set('page', options.page);
-  if (options.limit) params.set('limit', options.limit);
-  if (options.note_id) params.set('note_id', options.note_id);
-  const qs = params.toString();
-  return await syncApiRequest(`/notes/images${qs ? '?' + qs : ''}`, { method: 'GET' });
-});
-
-// 绑定图片到笔记
-ipcMain.handle('sync:bind-note-image', async (event, imageId, noteId) => {
-  return await syncApiRequest(`/notes/images/${imageId}/bind`, {
-    method: 'PUT',
-    body: { note_id: noteId }
-  });
-});
-
-// ===== 助手会话专属 API =====
-
-// GET /memora/sync/conversations — 会话列表
-ipcMain.handle('sync:conversations', async (event, options = {}) => {
-  const params = new URLSearchParams();
-  if (options.page) params.set('page', options.page);
-  if (options.limit) params.set('limit', options.limit);
-  if (options.search) params.set('search', options.search);
-  const qs = params.toString();
-  return await syncApiRequest(`/conversations${qs ? '?' + qs : ''}`, { method: 'GET' });
-});
-
-// GET /memora/sync/conversations/:id — 会话详情
-ipcMain.handle('sync:conversation-detail', async (event, convId) => {
-  if (!convId) return { ok: false, error: 'convId required' };
-  return await syncApiRequest(`/conversations/${encodeURIComponent(convId)}`, { method: 'GET' });
-});
-
-// GET /memora/sync/conversations/:id/messages — 消息列表
-ipcMain.handle('sync:conversation-messages', async (event, convId, options = {}) => {
-  if (!convId) return { ok: false, error: 'convId required' };
-  const params = new URLSearchParams();
-  if (options.page) params.set('page', options.page);
-  if (options.limit) params.set('limit', options.limit);
-  const qs = params.toString();
-  return await syncApiRequest(`/conversations/${encodeURIComponent(convId)}/messages${qs ? '?' + qs : ''}`, { method: 'GET' });
-});
-
-// POST /memora/sync/conversations/:id/messages — 追加消息
-ipcMain.handle('sync:conversation-append-message', async (event, convId, message) => {
-  if (!convId || !message) return { ok: false, error: 'convId and message required' };
-  const deviceId = getDeviceFingerprint();
-  return await syncApiRequest(`/conversations/${encodeURIComponent(convId)}/messages`, {
-    method: 'POST',
-    body: {
-      device_id: deviceId,
-      ...message
-    }
-  });
-});
-
-// PUT /memora/sync/conversations/:id — 更新会话元数据
-ipcMain.handle('sync:conversation-update', async (event, convId, updates) => {
-  if (!convId) return { ok: false, error: 'convId required' };
-  const deviceId = getDeviceFingerprint();
-  return await syncApiRequest(`/conversations/${encodeURIComponent(convId)}`, {
-    method: 'PUT',
-    body: {
-      device_id: deviceId,
-      ...updates
-    }
-  });
-});
-
-// DELETE /memora/sync/conversations/:id — 删除会话
-ipcMain.handle('sync:conversation-delete', async (event, convId) => {
-  if (!convId) return { ok: false, error: 'convId required' };
-  const deviceId = getDeviceFingerprint();
-  return await syncApiRequest(`/conversations/${encodeURIComponent(convId)}?device_id=${encodeURIComponent(deviceId)}`, {
-    method: 'DELETE'
-  });
-});
-
 // ===== 版本更新 =====
 
 // 检查更新（公开接口，无需登录）
@@ -8442,7 +8608,7 @@ function startNotificationSSE() {
                 fetchAndNotifyNotifications();
                 // 系统通知
                 if (mainWindow && !mainWindow.isDestroyed()) {
-                  showNotification('忆境 Memora', notif.title + (notif.content ? ': ' + notif.content : ''));
+                  showNotification('Memora Vault', notif.title + (notif.content ? ': ' + notif.content : ''));
                 }
               } catch (e) {
                 console.error('[Notifications SSE] Parse error:', e.message);
@@ -9214,1224 +9380,6 @@ ipcMain.handle('task:list', async (event, { sessionId }) => {
   return { success: true, tasks };
 });
 
-// ===== 专家系统 IPC 通道 =====
-const EXPERTS_FILE = path.join(app.getPath('userData'), 'experts.json');
-
-/**
- * v3.2: 剪贴板任务自动匹配专家
- * 从已配置的专家中找到最适合处理该任务的专家
- */
-async function _matchExpertForTask(task) {
-  const data = _loadExpertsData();
-  const experts = (data.experts || []).filter(e => e.appKey); // 只考虑有 AppKey 的专家
-
-  if (experts.length === 0) {
-    return { can_auto_process: false, reason: '未配置可用专家' };
-  }
-
-  // 构建 L3 匹配 Prompt
-  const expertList = experts.map(e => {
-    const qa = (e.quickAccesses || []).map(q => q.label).filter(Boolean);
-    return `### ${e.icon || '🤖'} ${e.name}
-- 专业领域：${e.intro || '暂无介绍'}
-- 擅长场景：${qa.length > 0 ? qa.join('、') : '通用'}
-- ID：${e.id}`;
-  }).join('\n');
-
-  const systemPrompt = `你是 Memora 的任务路由 AI，负责判断待办任务是否可以由已配置的专家 Agent 自动处理。
-
-# 待办任务
-- 标题：${task.title}
-- 描述：${task.description}
-- 标签：${(task.tags || []).join('、')}
-
-# 可用专家列表
-${expertList}
-
-# 判断规则
-## 可自动处理（优先级从高到低）
-- 信息收集、资料汇总、整理收集、收集大家的项目/商机/进度等 → 选择最相关的专家，suggested_prompt 要求生成表格
-- 表格生成、Excel、报表、数据统计、汇总表 → 选择最相关的专家，suggested_prompt 明确要求生成表格
-- 文档生成、报告撰写、文案起草、通知编写、方案初版 → 文档生成专家
-- 产品咨询、功能查询、竞品分析 → 产品知识助手
-- 需求评估、方案设计、工作量评估 → 需求分析专家
-- 代码审查、技术方案评估 → 技术专家
-- 数据分析、数据报表 → 数据分析专家
-- 知识检索、资料查找 → 知识检索专家
-- 内容翻译、摘要提取、格式转换 → 内容处理专家
-- 涉及文档/表格/方案的初版制作 → 交给最相关的专家，让 ADP 生成初版
-
-## 不可自动处理
-- 需要人工沟通（打电话、开会、面谈）
-- 需要物理操作（寄快递、签合同）
-- 需要人工决策（审批、确认、拍板）
-- 涉及敏感信息（薪资、人事）
-- 纯时间驱动型提醒（仅有时间无内容产出）
-
-## 默认策略
-- 如果任务涉及"收集""整理""汇总""生成""制作"等词，且有明确的产出物（表格/文档/报告/方案），即使没有完美匹配的专家，也应 can_auto_process=true，选择最接近的专家
-- suggested_prompt 中必须明确要求 ADP 生成的产出格式（如 Excel 表格、Markdown 文档等）
-
-# 输出格式（严格 JSON）
-匹配到：{"can_auto_process":true,"expert_id":"expert_xxx","expert_name":"名称","confidence":0.85,"reason":"原因","suggested_prompt":"发送给专家的提示词，包含明确的产出要求（如：请生成一个Excel表格，包含以下列：客户名称、应用场景、项目金额、项目状态）"}
-未匹配：{"can_auto_process":false,"confidence":0.9,"reason":"原因"}
-只输出 JSON。`;
-
-  try {
-    const { response } = await callAI({
-      module: 'clipboard_expert_match',
-      category: 'highvol',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: `任务：${task.title}\n描述：${task.description}` }
-      ],
-      fetchOptions: { temperature: 0.1, max_tokens: 500 },
-    });
-
-    if (!response.ok) {
-      return { can_auto_process: false, reason: `AI 匹配失败: HTTP ${response.status}` };
-    }
-
-    const respData = await response.json();
-    const content = respData.choices?.[0]?.message?.content || '';
-    const cleaned = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-
-    const match = JSON.parse(cleaned);
-    console.log('[Clipboard] Expert match result:', match.can_auto_process, match.expert_name || 'N/A');
-    return match;
-  } catch (e) {
-    console.error('[Clipboard] Expert match error:', e.message);
-    return { can_auto_process: false, reason: '匹配异常: ' + e.message };
-  }
-}
-
-function _loadExpertsData() {
-  try {
-    if (fs.existsSync(EXPERTS_FILE)) {
-      const data = fs.readFileSync(EXPERTS_FILE, 'utf-8');
-      return JSON.parse(data);
-    }
-  } catch (e) {
-    console.error('[Experts] Failed to load experts data:', e);
-  }
-  return { experts: [], groups: [], version: '2.6.0' };
-}
-
-function _saveExpertsData(data) {
-  try {
-    fs.writeFileSync(EXPERTS_FILE, JSON.stringify(data, null, 2), 'utf-8');
-    return true;
-  } catch (e) {
-    console.error('[Experts] Failed to save experts data:', e);
-    return false;
-  }
-}
-
-// Migration: create default experts from hardcoded cards
-function _migrateDefaultExperts() {
-  const data = _loadExpertsData();
-  if (data.experts && data.experts.length > 0) return data;
-  
-  const now = new Date().toISOString();
-  let globalAppKey = getSetting('adp_app_key') || DEFAULT_ADP_APP_KEY;
-  if (authState.isLoggedIn && remoteConfig?.adp?.app_key) {
-    globalAppKey = remoteConfig.adp.app_key;
-  }
-  
-  data.experts = [
-    {
-      id: 'expert_default_task',
-      name: '智能任务分析',
-      intro: '帮你分析和管理待办事项',
-      icon: '📝',
-      adpUrl: '',
-      appKey: globalAppKey,
-      quickAccesses: [
-        { id: 'qa_1', icon: '🎯', label: '今日排程', prompt: '今天该做什么？帮我排个优先级' },
-        { id: 'qa_2', icon: '📊', label: '生成日报', prompt: '生成今天的工作日报' },
-        { id: 'qa_3', icon: '📚', label: '整理笔记', prompt: '帮我整理一下最近的笔记' },
-        { id: 'qa_4', icon: '🧠', label: '整理记忆', prompt: '帮我整理一下记忆，看看哪些需要保留' },
-        { id: 'qa_5', icon: '🔥', label: '紧急事项', prompt: '最紧急的事项是什么？' },
-        { id: 'qa_6', icon: '⏰', label: '时间建议', prompt: '给我一些时间管理建议' },
-      ],
-      sortOrder: 0,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'expert_default_bidding',
-      name: '招投标支持',
-      intro: '招投标文档智能生成',
-      icon: '📋',
-      adpUrl: '',
-      appKey: globalAppKey,
-      quickAccesses: [
-        { id: 'qa_1', icon: '📊', label: '技术偏离表', prompt: '请帮我生成技术偏离表' },
-        { id: 'qa_2', icon: '📄', label: '技术标书', prompt: '请帮我生成技术标书' },
-        { id: 'qa_3', icon: '📋', label: '投标方案PPT', prompt: '请帮我生成投标方案PPT' },
-        { id: 'qa_4', icon: '✅', label: '点对点应答', prompt: '请帮我生成点对点应答' },
-        { id: 'qa_5', icon: '📝', label: 'SOW', prompt: '请帮我生成SOW（工作说明书）' },
-        { id: 'qa_6', icon: '✔️', label: '验收标准', prompt: '请帮我生成验收标准' },
-        { id: 'qa_7', icon: '🏢', label: '私有化部署方案', prompt: '请帮我生成私有化部署方案' },
-      ],
-      sortOrder: 1,
-      createdAt: now,
-      updatedAt: now
-    },
-    {
-      id: 'expert_default_knowledge',
-      name: '知识助手',
-      intro: '产品知识与助销资料',
-      icon: '📚',
-      adpUrl: '',
-      appKey: globalAppKey,
-      quickAccesses: [
-        { id: 'qa_1', icon: '📄', label: '文档列表', prompt: '获取文档列表' },
-        { id: 'qa_2', icon: '🚀', label: '产品升级规划', prompt: 'ADP 产品升级规划等产品知识' },
-        { id: 'qa_3', icon: '💡', label: '产品功能介绍', prompt: '介绍一下 ADP 平台的核心功能' },
-        { id: 'qa_4', icon: '🔧', label: '技术架构', prompt: 'ADP 的技术架构是怎样的？' },
-        { id: 'qa_5', icon: '📖', label: '最佳实践', prompt: 'ADP 项目实施的最佳实践有哪些？' },
-        { id: 'qa_6', icon: '❓', label: '常见问题', prompt: 'ADP 常见问题及解决方案' },
-      ],
-      sortOrder: 2,
-      createdAt: now,
-      updatedAt: now
-    }
-  ];
-  
-  _saveExpertsData(data);
-  console.log('[Experts] Migrated 3 default experts');
-  return data;
-}
-
-ipcMain.handle('experts:get-all', async () => {
-  const data = _migrateDefaultExperts();
-  return { success: true, experts: data.experts || [], groups: data.groups || [] };
-});
-
-ipcMain.handle('experts:save', async (event, expert) => {
-  const data = _loadExpertsData();
-  if (!data.experts) data.experts = [];
-  
-  if (expert.id) {
-    const idx = data.experts.findIndex(e => e.id === expert.id);
-    if (idx !== -1) {
-      data.experts[idx] = { ...data.experts[idx], ...expert, updatedAt: new Date().toISOString() };
-    } else {
-      data.experts.push(expert);
-    }
-  } else {
-    expert.id = 'expert_' + Date.now();
-    expert.createdAt = new Date().toISOString();
-    expert.updatedAt = expert.createdAt;
-    data.experts.push(expert);
-  }
-  
-  _saveExpertsData(data);
-  return { success: true, expert };
-});
-
-ipcMain.handle('experts:delete', async (event, expertId) => {
-  const data = _loadExpertsData();
-  data.experts = (data.experts || []).filter(e => e.id !== expertId);
-  if (data.groups) {
-    data.groups.forEach(g => {
-      g.expertIds = (g.expertIds || []).filter(id => id !== expertId);
-      if (g.hostExpertId === expertId) {
-        g.hostExpertId = g.expertIds[0] || null;
-      }
-    });
-  }
-  _saveExpertsData(data);
-  return { success: true };
-});
-
-ipcMain.handle('experts:reorder', async (event, orderedIds) => {
-  const data = _loadExpertsData();
-  const idOrder = {};
-  orderedIds.forEach((id, idx) => idOrder[id] = idx);
-  data.experts.sort((a, b) => (idOrder[a.id] ?? 999) - (idOrder[b.id] ?? 999));
-  data.experts.forEach((e, idx) => e.sortOrder = idx);
-  _saveExpertsData(data);
-  return { success: true };
-});
-
-ipcMain.handle('expert-groups:get-all', async () => {
-  const data = _loadExpertsData();
-  return { success: true, groups: data.groups || [] };
-});
-
-ipcMain.handle('expert-groups:save', async (event, group) => {
-  const data = _loadExpertsData();
-  if (!data.groups) data.groups = [];
-  
-  if (group.id) {
-    const idx = data.groups.findIndex(g => g.id === group.id);
-    if (idx !== -1) {
-      data.groups[idx] = { ...data.groups[idx], ...group, updatedAt: new Date().toISOString() };
-    } else {
-      data.groups.push(group);
-    }
-  } else {
-    group.id = 'group_' + Date.now();
-    group.createdAt = new Date().toISOString();
-    group.updatedAt = group.createdAt;
-    data.groups.push(group);
-  }
-  
-  _saveExpertsData(data);
-  return { success: true, group };
-});
-
-ipcMain.handle('expert-groups:delete', async (event, groupId) => {
-  const data = _loadExpertsData();
-  data.groups = (data.groups || []).filter(g => g.id !== groupId);
-  _saveExpertsData(data);
-  return { success: true };
-});
-
-ipcMain.handle('expert-groups:reorder', async (event, orderedIds) => {
-  const data = _loadExpertsData();
-  const idOrder = {};
-  orderedIds.forEach((id, idx) => idOrder[id] = idx);
-  data.groups.sort((a, b) => (idOrder[a.id] ?? 999) - (idOrder[b.id] ?? 999));
-  data.groups.forEach((g, idx) => g.sortOrder = idx);
-  _saveExpertsData(data);
-  return { success: true };
-});
-
-// ===== 专家 Excel 导入/导出 =====
-ipcMain.handle('experts:import-xlsx', async () => {
-  const XLSX = require('xlsx');
-  const { dialog } = require('electron');
-  const result = await dialog.showOpenDialog({
-    title: '选择专家 Excel 文件',
-    filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }],
-    properties: ['openFile']
-  });
-  if (result.canceled || result.filePaths.length === 0) return { success: false, cancelled: true };
-
-  try {
-    const workbook = XLSX.readFile(result.filePaths[0]);
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(sheet);
-
-    if (rows.length === 0) return { success: false, error: 'Excel 文件为空' };
-
-    const now = new Date().toISOString();
-    const existingData = _loadExpertsData();
-    const existingKeys = new Set((existingData.experts || []).map(e => e.appKey));
-    const existingNames = new Set((existingData.experts || []).map(e => e.name));
-    let imported = 0, skipped = 0;
-
-    for (const row of rows) {
-      const name = String(row['应用名称'] || row['名称'] || row['name'] || '').trim();
-      const appKey = String(row['App Key'] || row['appKey'] || row['app_key'] || '').trim();
-      const desc = String(row['应用描述'] || row['描述'] || row['intro'] || row['description'] || '').trim();
-      const icon = String(row['图标'] || row['icon'] || '🤖').trim();
-      const adpUrl = String(row['访问地址'] || row['adpUrl'] || row['adp_url'] || '').trim();
-
-      if (!name || !appKey) { skipped++; continue; }
-      if (existingKeys.has(appKey) || existingNames.has(name)) { skipped++; continue; }
-
-      // 解析快捷问题（支持多种列名格式）
-      const quickAccesses = [];
-      for (let i = 1; i <= 10; i++) {
-        const label = String(row[`快捷问题${i}`] || row[`快捷${i}`] || row[`qa_${i}`] || '').trim();
-        const prompt = String(row[`提示词${i}`] || row[`prompt_${i}`] || '').trim();
-        const qaIcon = String(row[`图标${i}`] || '💬').trim();
-        if (label && prompt) {
-          quickAccesses.push({ id: `qa_${i}`, icon: qaIcon, label, prompt });
-        }
-      }
-
-      const expert = {
-        id: `expert_import_${Date.now()}_${imported}`,
-        name, appKey, intro: desc.substring(0, 50), icon, adpUrl,
-        expertType: 'claw',
-        quickAccesses,
-        sortOrder: existingData.experts.length + imported,
-        createdAt: now,
-        updatedAt: now
-      };
-      existingData.experts.push(expert);
-      existingKeys.add(appKey);
-      existingNames.add(name);
-      imported++;
-    }
-
-    _saveExpertsData(existingData);
-    return { success: true, imported, skipped, total: rows.length };
-  } catch (err) {
-    console.error('[Experts] Import xlsx error:', err);
-    return { success: false, error: err.message };
-  }
-});
-
-ipcMain.handle('experts:export-xlsx', async (event, experts) => {
-  const XLSX = require('xlsx');
-  const { dialog } = require('electron');
-  const result = await dialog.showSaveDialog({
-    title: '导出专家列表',
-    defaultPath: `Memora专家_${new Date().toISOString().slice(0, 10)}.xlsx`,
-    filters: [{ name: 'Excel', extensions: ['xlsx'] }]
-  });
-  if (result.canceled) return { success: false, cancelled: true };
-
-  try {
-    const rows = (experts || []).map((e, i) => ({
-      '序号': i + 1,
-      '图标': e.icon || '🤖',
-      '应用名称': e.name || '',
-      '应用描述': e.intro || '',
-      'App Key': e.appKey || '',
-      '访问地址': e.adpUrl || '',
-      '专家类型': e.expertType || 'claw',
-      ...(() => {
-        const qaCols = {};
-        (e.quickAccesses || []).forEach((qa, j) => {
-          qaCols[`快捷问题${j + 1}`] = qa.label || '';
-          qaCols[`提示词${j + 1}`] = qa.prompt || '';
-          qaCols[`图标${j + 1}`] = qa.icon || '';
-        });
-        return qaCols;
-      })()
-    }));
-
-    const ws = XLSX.utils.json_to_sheet(rows);
-    // 设置列宽
-    ws['!cols'] = [
-      { wch: 5 },  // 序号
-      { wch: 5 },  // 图标
-      { wch: 20 }, // 应用名称
-      { wch: 40 }, // 应用描述
-      { wch: 80 }, // App Key
-      { wch: 40 }, // 访问地址
-      { wch: 10 }, // 专家类型
-    ];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '专家列表');
-    XLSX.writeFile(wb, result.filePath);
-
-    return { success: true, count: rows.length, path: result.filePath };
-  } catch (err) {
-    console.error('[Experts] Export xlsx error:', err);
-    return { success: false, error: err.message };
-  }
-});
-// 主进程管理群聊状态机，即使渲染进程切走页面也继续执行
-const _groupChatEngines = new Map(); // chatId → GroupChatEngine
-
-class GroupChatEngine {
-  constructor(chatId, config) {
-    this.chatId = chatId;
-    this.config = config; // { groupId, groupName, expertIds, hostExpertId, hostPrompt, executionStrategy, experts: Map<id, {appKey,adpUrl,name,icon,intro}> }
-    this.phase = 'idle'; // 'idle' | 'host_analysis' | 'experts_exec' | 'host_summary' | 'complete' | 'error'
-    this.messages = [];
-    this.abortController = null;
-    this.startedAt = new Date().toISOString();
-    this.userMessage = '';
-  }
-
-  // 调用单个专家（流式输出，实时推送到前端）
-  async _callExpert(prompt, expertId, phase) {
-    const expert = this.config.experts[expertId];
-    if (!expert) throw new Error(`专家 ${expertId} 不存在`);
-
-    console.log(`[GroupChatEngine] _callExpert: expertId=${expertId}, name=${expert.name}, phase=${phase}`);
-
-    let appKey = expert.appKey;
-    let url = expert.adpUrl ? normalizeADPUrl(expert.adpUrl) : 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-
-    if (!appKey) {
-      const adpConfig = getSetting('adp_config') || {};
-      appKey = adpConfig.app_key || DEFAULT_ADP_APP_KEY;
-      if (authState.isLoggedIn && remoteConfig?.adp?.app_key) appKey = remoteConfig.adp.app_key;
-      url = adpConfig.url ? normalizeADPUrl(adpConfig.url) : url;
-    }
-
-    // 🔧 修复：ConversationId 必须匹配 ^[a-zA-Z0-9_-]{2,64}$
-    const sanitizeId = (id) => id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-    const conversationId = `grp_${sanitizeId(this.config.groupId)}_${phase}_${Date.now()}`;
-    const visitorId = `memora_exp_${sanitizeId(expertId)}`;
-    const requestBody = {
-      AppKey: appKey,
-      ConversationId: conversationId,
-      VisitorId: visitorId,
-      Contents: [{ Type: 'text', Text: prompt }],
-      RequestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.slice(0, 64),
-      Stream: 'enable'
-    };
-
-    const controller = new AbortController();
-    // 🔧 修复：并行模式下 abortController 互相覆盖，改用 Map 存储
-    if (!this._abortControllers) this._abortControllers = new Map();
-    this._abortControllers.set(expertId + '_' + phase, controller);
-    this.abortController = controller; // 兼容：cancel() 方法仍用最新值
-
-    // 发送"开始处理"事件
-    const isHost = (expertId === this.config.hostExpertId);
-    this._sendEvent('expert-start', {
-      expertId,
-      expertName: expert.name,
-      expertIcon: expert.icon,
-      isHost,
-      phase,
-      message: isHost ? '⭐ 主持人正在分析...' : `${expert.icon} ${expert.name} 正在处理...`
-    });
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      // 收集完整文本，同时流式推送增量到前端
-      let fullText = '';
-      let thinkingText = '';
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEvent = '';
-      let lastStreamPush = 0;
-      let firstDeltaLogged = false;
-
-      console.log(`[GroupChatEngine] SSE stream started for ${expert.name} (${phase})`);
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (line.startsWith('event:')) {
-            currentEvent = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            const dataStr = line.slice(5).trim();
-            if (!dataStr || dataStr === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(dataStr);
-              // 🔧 关键修复：ADP V2 text.delta 字段格式与一对一聊天一致
-              // 支持：parsed.Text / parsed.Content[0].Text / parsed.payload.content[0].text
-              let deltaText = '';
-              if (currentEvent === 'text.delta') {
-                deltaText = parsed.Text || (parsed.Content && parsed.Content[0] && parsed.Content[0].Text) || parsed.payload?.content?.[0]?.text || '';
-              } else if (currentEvent === 'message.added' || currentEvent === 'content.added') {
-                deltaText = (parsed.Content && parsed.Content[0] && parsed.Content[0].Text) || parsed.Text || parsed.payload?.content?.[0]?.text || '';
-              } else if (currentEvent === 'text.replace' && parsed.Text) {
-                // text.replace：用新文本替换旧内容
-                fullText = parsed.Text;
-                deltaText = '';
-              } else if (currentEvent === 'thought') {
-                const thoughtText = parsed.Text || parsed.Content || parsed.payload?.content?.[0]?.text || '';
-                if (thoughtText) thinkingText += thoughtText;
-              } else if (currentEvent === 'message.done') {
-                const doneText = (parsed.Message && parsed.Message.Content && parsed.Message.Content[0] && parsed.Message.Content[0].Text) || parsed.Text || '';
-                if (doneText && !fullText) fullText = doneText;
-              } else if (currentEvent === 'error') {
-                throw new Error(parsed.Message || parsed.message || parsed.error?.message || 'ADP 调用错误');
-              }
-
-              if (deltaText) {
-                fullText += deltaText;
-                // 🔧 诊断日志：首个 delta
-                if (!firstDeltaLogged) {
-                  firstDeltaLogged = true;
-                  console.log(`[GroupChatEngine] 🔤 First delta for ${expert.name} (${phase}):`, deltaText.substring(0, 100), '| event:', currentEvent);
-                }
-                // 流式推送：每 80ms 或每 30 字符推送一次，更丝滑的流式体验
-                const now = Date.now();
-                if (now - lastStreamPush > 80 || fullText.length % 30 === 0) {
-                  this._sendEvent('expert-stream', {
-                    expertId,
-                    expertName: expert.name,
-                    expertIcon: expert.icon,
-                    isHost,
-                    phase,
-                    incremental: deltaText,
-                    fullText
-                  });
-                  lastStreamPush = now;
-                }
-              }
-            } catch (e) {
-              if (e.message && (e.message.includes('ADP 调用错误') || e.message.includes('ADP 返回错误'))) throw e;
-            }
-          }
-        }
-      }
-
-      // 最终流式推送
-      this._sendEvent('expert-stream', {
-        expertId,
-        expertName: expert.name,
-        expertIcon: expert.icon,
-        isHost,
-        phase,
-        incremental: '',
-        fullText: fullText || thinkingText
-      });
-
-      console.log(`[GroupChatEngine] ✅ SSE stream completed for ${expert.name} (${phase}), fullText length: ${fullText.length}, thinkingText length: ${thinkingText.length}`);
-
-      return fullText || thinkingText || '（无输出）';
-    } catch (e) {
-      if (e.name === 'AbortError') throw new Error('已取消');
-      throw e;
-    } finally {
-      this.abortController = null;
-      // 清理对应专家的 abortController
-      if (this._abortControllers) this._abortControllers.delete(expertId + '_' + phase);
-    }
-  }
-
-  // 发送事件到渲染进程
-  _sendEvent(eventType, data = {}) {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('expert-chat:event', {
-        chatId: this.chatId,
-        type: eventType,
-        ...data,
-        // 🔧 修复：如果 data 中已有 phase（来自 _callExpert 的精确 phase），不覆盖
-        // 只有没有 phase 时才用 this.phase（如 phase-start 等全局事件）
-        phase: data.phase || this.phase,
-        timestamp: new Date().toISOString()
-      });
-    }
-  }
-
-  // 解析主持人分配（增强版：支持精确匹配+名称模糊匹配+兜底全分配）
-  _parseHostAssignments(hostResult) {
-    const nonHostIds = this.config.expertIds.filter(id => id !== this.config.hostExpertId);
-
-    try {
-      const jsonMatch = hostResult.match(/\{[\s\S]*"assignments"[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (parsed.assignments && Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
-          const assignments = [];
-          const assignedIds = new Set();
-
-          for (const a of parsed.assignments) {
-            let expertId = a.expert_id;
-            let matched = false;
-
-            // 1. 精确 ID 匹配
-            if (expertId && nonHostIds.includes(expertId)) {
-              matched = true;
-            }
-
-            // 2. 名称模糊匹配
-            if (!matched && a.expert_id) {
-              for (const eid of nonHostIds) {
-                const expert = this.config.experts[eid];
-                if (expert && (expert.name === a.expert_id || expert.name.includes(a.expert_id) || a.expert_id.includes(expert.name))) {
-                  expertId = eid;
-                  matched = true;
-                  break;
-                }
-              }
-            }
-
-            if (matched && expertId) {
-              assignments.push({ expertId, task: a.task || '请协助处理用户请求' });
-              assignedIds.add(expertId);
-            }
-          }
-
-          // 3. 如果有专家没被分配到任务，但主持人建议了分配，自动补上
-          for (const eid of nonHostIds) {
-            if (!assignedIds.has(eid)) {
-              const expert = this.config.experts[eid];
-              assignments.push({
-                expertId: eid,
-                task: `请从你的专业角度（${expert?.name || '专家'}）协助处理用户请求`
-              });
-            }
-          }
-
-          if (assignments.length > 0) return assignments;
-        }
-      }
-    } catch (e) {
-      console.warn('[GroupChatEngine] Failed to parse host assignments:', e);
-    }
-
-    // 兜底：分配给所有非主持人专家
-    console.log('[GroupChatEngine] Fallback: assigning all experts');
-    return nonHostIds.map(id => ({
-      expertId: id,
-      task: '请协助处理用户的请求'
-    }));
-  }
-
-  // 运行完整群聊流程
-  async execute(userMessage) {
-    this.userMessage = userMessage;
-    const hostExpert = this.config.experts[this.config.hostExpertId];
-    if (!hostExpert) {
-      this.phase = 'error';
-      this._sendEvent('error', { message: '主持人不存在' });
-      return;
-    }
-
-    try {
-      // 阶段一：主持人分析
-      this.phase = 'host_analysis';
-      this._sendEvent('phase-start', { message: '⭐ 主持人正在分析...' });
-
-      const memberExperts = this.config.expertIds
-        .filter(id => id !== this.config.hostExpertId)
-        .map(id => this.config.experts[id])
-        .filter(Boolean);
-
-      const customPrompt = this.config.hostPrompt?.trim();
-      const strategy = this.config.executionStrategy === 'parallel' ? '并行' : '串行';
-
-      // 构建专家能力详情
-      const buildCap = (e, role) => {
-        const intro = e.intro || '暂无介绍';
-        return `### ${e.icon} ${e.name}（${role}）\n专业领域：${intro}\nID：${e.id}`;
-      };
-      const hostCapabilities = buildCap(hostExpert, '主持人');
-      const memberCapabilities = memberExperts.map(m => buildCap(m, '成员')).join('\n');
-
-      const defaultPrompt = `你是专家团「${this.config.groupName}」的主持人，负责协调团队处理用户请求。
-
-## 执行策略：${strategy}
-
-## 团队能力
-${hostCapabilities}
-
-${memberCapabilities}
-
-## 用户的请求
-${userMessage}
-
-## 你的任务
-1. 深入分析用户请求，拆解为具体子任务
-2. 根据每位专家的专业领域，精准匹配子任务——每个子任务只分配给最擅长的专家
-3. 为每个专家编写详细任务指令，包含：上下文背景、具体要求、期望输出格式
-4. 不需要参与的专家不要分配任务（避免浪费调用）
-5. 以你的专业角度先给出初步判断和分析框架
-
-⚠️ 任务分配关键规则：
-- 你必须在 assignments 中使用上面列出的精确 expert_id（如"${this.config.expertIds.filter(id => id !== this.config.hostExpertId)[0] || ''}"）
-- 每个专家的 task 必须具体、可执行，包含足够的上下文让专家独立完成
-- 不要给专家分配超出其专业领域的任务
-- 如果某位专家的专业领域完全不相关，不要强行分配
-- 如果所有专家都需要参与，就全部列出
-- 不要遗漏任何应该参与的专家
-- task 描述应包含：用户的具体需求点 + 你对该需求的分析 + 你期望该专家输出的内容/格式
-
-输出格式（必须严格遵循，只输出JSON，禁止markdown和解释）：
-{
-  "analysis": "你对用户请求的深度分析，包括核心需求拆解、关键问题识别",
-  "initial_thought": "你的初步判断、建议方向和整体策略",
-  "assignments": [
-    {"expert_id": "精确的专家ID", "task": "具体任务描述：背景是什么，需要你做什么，输出什么格式的结果"}
-  ]
-}`;
-      const hostPrompt = customPrompt ? `${customPrompt}\n\n${defaultPrompt}` : defaultPrompt;
-
-      const hostResult = await this._callExpert(hostPrompt, this.config.hostExpertId, 'host_analysis');
-      
-      const hostMsg = {
-        expertId: this.config.hostExpertId,
-        expertName: hostExpert.name,
-        expertIcon: hostExpert.icon,
-        isHost: true,
-        phase: 'host_analysis',
-        content: hostResult
-      };
-      this.messages.push(hostMsg);
-      this._sendEvent('expert-complete', hostMsg);
-
-      // 解析分配
-      const assignments = this._parseHostAssignments(hostResult);
-
-      // 阶段二：专家执行
-      this.phase = 'experts_exec';
-
-      if (this.config.executionStrategy === 'parallel') {
-        // 并行模式
-        const promises = assignments.map(a => {
-          const memberExpert = this.config.experts[a.expertId];
-          if (!memberExpert) return Promise.resolve(null);
-          const memberPrompt = `你是专家「${memberExpert.name}」，专业领域：${memberExpert.intro || '通用'}。
-
-专家团主持人「${hostExpert.name}」根据你的专业能力，分配给你以下任务：
-
-${a.task}
-
-用户的原始请求：${userMessage}
-
-请根据你的专业领域和上面的任务要求，完成你的工作。输出要具体、完整、可直接使用。`;
-          return this._callExpert(memberPrompt, a.expertId, 'member_exec')
-            .then(result => ({ assignment: a, expert: memberExpert, result }))
-            .catch(err => ({ assignment: a, expert: memberExpert, result: null, error: err }));
-        });
-
-        const results = await Promise.allSettled(promises);
-        const expertResults = [];
-
-        for (const settled of results) {
-          if (settled.status === 'fulfilled' && settled.value) {
-            const { assignment, expert, result, error } = settled.value;
-            const msg = {
-              expertId: assignment.expertId,
-              expertName: expert.name,
-              expertIcon: expert.icon,
-              isHost: false,
-              phase: 'member_exec',
-              content: result || `⚠️ 调用失败：${error?.message || '未知错误'}`,
-              isError: !result
-            };
-            this.messages.push(msg);
-            this._sendEvent('expert-complete', msg);
-            if (result) {
-              expertResults.push({ expertId: assignment.expertId, expertName: expert.name, expertIcon: expert.icon, result });
-            }
-          }
-        }
-
-        // 阶段三：主持人总结
-        await this._runHostSummary(userMessage, expertResults, hostExpert);
-
-      } else {
-        // 串行模式
-        const expertResults = [];
-        for (const assignment of assignments) {
-          const memberExpert = this.config.experts[assignment.expertId];
-          if (!memberExpert) continue;
-
-          this._sendEvent('phase-start', { message: `${memberExpert.icon} ${memberExpert.name} 正在处理...` });
-
-          const memberPrompt = `你是专家「${memberExpert.name}」，专业领域：${memberExpert.intro || '通用'}。
-
-专家团主持人「${hostExpert.name}」根据你的专业能力，分配给你以下任务：
-
-${assignment.task}
-
-用户的原始请求：${userMessage}
-
-请根据你的专业领域和上面的任务要求，完成你的工作。输出要具体、完整、可直接使用。`;
-
-          try {
-            const result = await this._callExpert(memberPrompt, assignment.expertId, 'member_exec');
-            const msg = {
-              expertId: assignment.expertId,
-              expertName: memberExpert.name,
-              expertIcon: memberExpert.icon,
-              isHost: false,
-              phase: 'member_exec',
-              content: result
-            };
-            this.messages.push(msg);
-            this._sendEvent('expert-complete', msg);
-            expertResults.push({ expertId: assignment.expertId, expertName: memberExpert.name, expertIcon: memberExpert.icon, result });
-          } catch (e) {
-            const msg = {
-              expertId: assignment.expertId,
-              expertName: memberExpert.name,
-              expertIcon: memberExpert.icon,
-              isHost: false,
-              phase: 'member_exec',
-              content: `⚠️ 调用失败：${e.message}`,
-              isError: true
-            };
-            this.messages.push(msg);
-            this._sendEvent('expert-complete', msg);
-          }
-        }
-
-        // 阶段三：主持人总结
-        await this._runHostSummary(userMessage, expertResults, hostExpert);
-      }
-
-      this.phase = 'complete';
-      this._sendEvent('chat-complete', { userMessage, messages: this.messages });
-
-    } catch (e) {
-      this.phase = 'error';
-      this._sendEvent('error', { message: e.message });
-    } finally {
-      _groupChatEngines.delete(this.chatId);
-    }
-  }
-
-  // 主持人总结
-  async _runHostSummary(userMessage, expertResults, hostExpert) {
-    this.phase = 'host_summary';
-    this._sendEvent('phase-start', { message: '⭐ 主持人正在汇总...' });
-
-    const resultsSummary = expertResults.map(r => `${r.expertIcon} ${r.expertName}：${r.result || '（无输出）'}`).join('\n\n');
-    const failedExperts = expertResults.filter(r => r.isError);
-    const failedNote = failedExperts.length > 0 
-      ? `\n\n⚠️ 注意：以下专家调用失败：${failedExperts.map(e => e.expertName).join('、')}，以下结论缺少他们的输入。`
-      : '';
-
-    const summaryPrompt = `以下是各专家的工作结果：
-${resultsSummary}
-${failedNote}
-
-请你：
-1. 综合各专家结果，整理成结构化总结
-2. 检查是否有遗漏或冲突
-3. 给出最终结论
-4. 判断任务是否已完成：如果用户的问题已经得到完整回答，明确声明"任务已完成"；如果需要进一步讨论，说明还需要什么
-5. 如果专家输出中包含文件/文档，在总结末尾列出"📋 产出文件清单"，每行格式：[文件名](文件链接)
-
-⚠️ 作为主持人，你有权判断任务是否结束。如果所有专家的输出已经充分回答了用户的问题，请在结论中明确写出"✅ 任务已完成"。`;
-
-    try {
-      const result = await this._callExpert(summaryPrompt, this.config.hostExpertId, 'host_summary');
-      const msg = {
-        expertId: this.config.hostExpertId,
-        expertName: hostExpert.name,
-        expertIcon: hostExpert.icon,
-        isHost: true,
-        phase: 'host_summary',
-        content: result
-      };
-      this.messages.push(msg);
-      this._sendEvent('expert-complete', msg);
-    } catch (e) {
-      const msg = {
-        expertId: this.config.hostExpertId,
-        expertName: hostExpert.name,
-        expertIcon: hostExpert.icon,
-        isHost: true,
-        phase: 'host_summary',
-        content: `⚠️ 汇总失败：${e.message}`,
-        isError: true
-      };
-      this.messages.push(msg);
-      this._sendEvent('expert-complete', msg);
-    }
-  }
-
-  // 取消执行
-  cancel() {
-    // 🔧 修复：并行模式下需要取消所有进行中的请求
-    if (this._abortControllers && this._abortControllers.size > 0) {
-      for (const controller of this._abortControllers.values()) {
-        try { controller.abort(); } catch (_) {}
-      }
-      this._abortControllers.clear();
-    }
-    if (this.abortController) {
-      try { this.abortController.abort(); } catch (_) {}
-    }
-    this.phase = 'idle';
-    _groupChatEngines.delete(this.chatId);
-  }
-}
-
-// 启动群聊后台执行
-ipcMain.handle('expert-chat:start', async (event, { chatId, config, userMessage, attachments: rawAttachments }) => {
-  if (_groupChatEngines.has(chatId)) {
-    return { success: false, error: '该群聊已在执行中' };
-  }
-
-  // 🔧 关键修复：处理附件 — 复用 send-adp-message 的文件上传流程
-  // 将附件通过 COS/Claw 上传获取 URL，注入到消息文本中
-  let enrichedMessage = userMessage || '';
-  const attachments = rawAttachments || [];
-
-  if (attachments.length > 0) {
-    console.log('[GroupChat] Processing', attachments.length, 'attachments for group chat');
-
-    // 获取 COS 上传凭证
-    const tcSecretId = remoteConfig?.tencent_cloud?.secret_id || getSetting('adp_tc_secret_id') || '';
-    const tcSecretKey = remoteConfig?.tencent_cloud?.secret_key || getSetting('adp_tc_secret_key') || '';
-    const botBizId = remoteConfig?.tencent_cloud?.bot_biz_id || getSetting('adp_bot_biz_id') || '';
-    const hasADPCOSCreds = !!(tcSecretId && tcSecretKey && botBizId);
-
-    // File Share 降级方案
-    const fileShareBaseUrl = getAuthServer()?.toolkitUrl;
-    const fileShareApiKey = remoteConfig?.file_share?.api_key || getSetting('file_share_api_key') || DEFAULT_FILE_SHARE_API_KEY;
-
-    const IMG_EXTS = ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'heic', 'heif'];
-    const TEXT_EXTS = ['txt', 'md', 'markdown', 'csv', 'log', 'json', 'yaml', 'yml'];
-
-    for (const att of attachments) {
-      const ext = (att.name.split('.').pop() || '').toLowerCase();
-      const isImage = IMG_EXTS.includes(ext);
-      const isPlainText = TEXT_EXTS.includes(ext);
-
-      // 方案 0：纯文本文件直接注入（最稳妥）
-      if (isPlainText && att.textContent && att.textContent.trim()) {
-        const maxLen = 50000;
-        const textContent = att.textContent.length > maxLen
-          ? att.textContent.substring(0, maxLen) + '\n...（文件过长，已截断）'
-          : att.textContent;
-        enrichedMessage += `\n\n【附件文件：${att.name}】\n\`\`\`\n${textContent}\n\`\`\``;
-        console.log('[GroupChat] ✅ Plain text injected:', att.name);
-        continue;
-      }
-
-      // 方案 A：COS 上传（Claw 模式 Markdown 链接）
-      if (hasADPCOSCreds && att.buffer) {
-        try {
-          let fileBuffer;
-          if (Array.isArray(att.buffer)) {
-            fileBuffer = Buffer.from(att.buffer);
-          } else if (att.buffer instanceof ArrayBuffer || (att.buffer?.buffer instanceof ArrayBuffer)) {
-            fileBuffer = Buffer.from(att.buffer instanceof ArrayBuffer ? att.buffer : att.buffer.buffer);
-          } else if (att.buffer?.length > 0) {
-            fileBuffer = Buffer.from(att.buffer);
-          } else {
-            throw new Error(`Empty buffer for ${att.name}`);
-          }
-
-          if (fileBuffer.length === 0) throw new Error(`Zero-length buffer for ${att.name}`);
-
-          const fileTypeMap = { pdf: 'pdf', doc: 'doc', docx: 'docx', ppt: 'ppt', pptx: 'pptx', xls: 'xls', xlsx: 'xlsx', txt: 'txt', md: 'md', png: 'png', jpg: 'jpg', jpeg: 'jpeg', gif: 'gif', bmp: 'bmp', webp: 'webp' };
-          const adpFileType = fileTypeMap[ext] || ext;
-          const cosResult = await uploadFileToADPCOS(fileBuffer, att.name, adpFileType, att.size, botBizId, tcSecretId, tcSecretKey);
-          const fileUrl = cosResult.fileUrl || `https://${cosResult.bucket}.${cosResult.type || 'cos'}.${cosResult.region}.myqcloud.com${cosResult.uploadPath}`;
-
-          if (isImage) {
-            enrichedMessage += `\n\n![](${fileUrl})`;
-          } else {
-            enrichedMessage += `\n\n[${att.name}](${fileUrl})\n\n请阅读以上文档链接中的内容并据此回答。`;
-          }
-          console.log('[GroupChat] ✅ COS uploaded (Claw mode):', att.name, 'URL:', fileUrl.substring(0, 80) + '...');
-          continue;
-        } catch (cosErr) {
-          console.warn('[GroupChat] COS upload failed:', cosErr.message);
-        }
-      }
-
-      // 方案 B：File Share 上传
-      if (fileShareBaseUrl && fileShareApiKey && att.buffer) {
-        try {
-          let fileBuffer;
-          if (Array.isArray(att.buffer)) fileBuffer = Buffer.from(att.buffer);
-          else if (att.buffer instanceof ArrayBuffer || (att.buffer?.buffer instanceof ArrayBuffer)) fileBuffer = Buffer.from(att.buffer instanceof ArrayBuffer ? att.buffer : att.buffer.buffer);
-          else if (att.buffer?.length > 0) fileBuffer = Buffer.from(att.buffer);
-
-          if (fileBuffer && fileBuffer.length > 0) {
-            const FormData = require('form-data');
-            const form = new FormData();
-            form.append('file', fileBuffer, { filename: att.name, contentType: att.mimeType || 'application/octet-stream' });
-            const shareRes = await fetch(`${fileShareBaseUrl}/api/file-share/upload`, {
-              method: 'POST', headers: { 'X-API-Key': fileShareApiKey, ...form.getHeaders() }, body: form, signal: AbortSignal.timeout(30000)
-            });
-            if (shareRes.ok) {
-              const shareData = await shareRes.json();
-              const fileUrl = shareData.url || shareData.fileUrl;
-              if (fileUrl) {
-                if (isImage) {
-                  enrichedMessage += `\n\n![](${fileUrl})`;
-                } else {
-                  enrichedMessage += `\n\n[${att.name}](${fileUrl})\n\n请阅读以上文档链接中的内容并据此回答。`;
-                }
-                console.log('[GroupChat] ✅ File Share uploaded:', att.name);
-                continue;
-              }
-            }
-          }
-        } catch (fsErr) {
-          console.warn('[GroupChat] File Share upload failed:', fsErr.message);
-        }
-      }
-
-      // 方案 C：文本内容注入降级（适用于 PDF 等可提取文本的文件）
-      if (att.textContent && att.textContent.trim()) {
-        const maxLen = 50000;
-        const textContent = att.textContent.length > maxLen
-          ? att.textContent.substring(0, maxLen) + '\n...（文件过长，已截断）'
-          : att.textContent;
-        enrichedMessage += `\n\n【附件文件：${att.name}】\n\`\`\`\n${textContent}\n\`\`\``;
-        console.log('[GroupChat] ✅ Fallback: text content injected:', att.name);
-        continue;
-      }
-
-      // 方案 D：所有方式失败，告知用户
-      if (!isImage) {
-        enrichedMessage += `\n\n[系统提示：文件 "${att.name}" 未能上传。${!hasADPCOSCreds ? '请在设置中配置腾讯云 SecretId/SecretKey/BotBizId 以启用文件上传功能。' : '文件上传服务暂时不可用，请稍后重试。'}]`;
-      }
-    }
-  }
-
-  const engine = new GroupChatEngine(chatId, config);
-  _groupChatEngines.set(chatId, engine);
-
-  // 异步执行，不阻塞 IPC 返回
-  engine.execute(enrichedMessage).catch(e => {
-    console.error('[GroupChatEngine] Unhandled error:', e);
-  });
-
-  return { success: true, chatId };
-});
-
-// 获取群聊执行状态
-ipcMain.handle('expert-chat:get-status', async (event, { chatId }) => {
-  const engine = _groupChatEngines.get(chatId);
-  if (!engine) return { success: true, status: 'not_found' };
-  return {
-    success: true,
-    status: engine.phase,
-    chatId: engine.chatId,
-    messageCount: engine.messages.length,
-    startedAt: engine.startedAt
-  };
-});
-
-// 取消群聊执行
-ipcMain.handle('expert-chat:cancel', async (event, { chatId }) => {
-  const engine = _groupChatEngines.get(chatId);
-  if (!engine) return { success: false, error: '群聊不存在' };
-  engine.cancel();
-  return { success: true };
-});
-
-// 群聊记录持久化（存储在 experts.json 中）
-ipcMain.handle('expert-chat:save-record', async (event, { record }) => {
-  const data = _loadExpertsData();
-  if (!data.chatRecords) data.chatRecords = [];
-  record.id = record.id || `cr_${Date.now()}`;
-  record.savedAt = new Date().toISOString();
-  data.chatRecords.unshift(record);
-  // 保留最近 200 条
-  if (data.chatRecords.length > 200) data.chatRecords = data.chatRecords.slice(0, 200);
-  _saveExpertsData(data);
-  return { success: true, id: record.id };
-});
-
-ipcMain.handle('expert-chat:get-records', async (event, { groupId }) => {
-  const data = _loadExpertsData();
-  let records = data.chatRecords || [];
-  if (groupId) records = records.filter(r => r.groupId === groupId);
-  return { success: true, records };
-});
-
-ipcMain.handle('expert-chat:delete-record', async (event, { recordId }) => {
-  const data = _loadExpertsData();
-  if (data.chatRecords) {
-    data.chatRecords = data.chatRecords.filter(r => r.id !== recordId);
-    _saveExpertsData(data);
-  }
-  return { success: true };
-});
-
-// v2.6: LLM 优化主持人 Prompt
-ipcMain.handle('experts:optimize-host-prompt', async (event, { basePrompt, groupName, groupIntro }) => {
-  // 获取 ADP 配置（复用现有逻辑）
-  let appKey, url;
-  if (authState.isLoggedIn && remoteConfig?.adp && !authState.forceLocalConfig) {
-    appKey = remoteConfig.adp.app_key;
-    url = remoteConfig.adp.url || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  } else {
-    appKey = getSetting('adp_app_key');
-    url = getSetting('adp_url') || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  }
-  url = normalizeADPUrl(url);
-
-  if (!appKey) {
-    return { success: false, error: '未配置 ADP AppKey，无法使用 AI 优化' };
-  }
-
-  const optimizeSystemPrompt = `你是一位专业的 AI Prompt 工程师。你的任务是将以下专家团主持人的基础 Prompt 优化为更专业、更精准的版本。
-
-优化要求：
-1. 保留所有专家的 ID、名称和核心能力描述，不可遗漏
-2. 根据每个专家的专业领域，给出更具体的协同建议（哪些类型的任务适合分配给哪个专家）
-3. 如果专家团有简介，结合简介深化主持人的角色定位
-4. 优化任务分配策略的描述，让主持人更清楚如何拆解不同类型的用户请求
-5. 保持输出格式约束不变（JSON 格式要求）
-6. Prompt 语言简洁有力，避免冗余，总长度不超过 1500 字
-
-只输出优化后的 Prompt 文本，不要加任何解释、注释或 markdown 格式。`;
-
-  const conversationId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const visitorId = 'memora_prompt_optimizer';
-  const requestId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-
-  const requestBody = {
-    AppKey: appKey,
-    ConversationId: conversationId,
-    VisitorId: visitorId,
-    Contents: [{ Type: 'text', Text: basePrompt }],
-    RequestId: requestId,
-    Stream: 'enable',
-    SystemRole: optimizeSystemPrompt
-  };
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(60000)
-    });
-
-    if (!response.ok) {
-      return { success: false, error: `ADP 请求失败: ${response.status}` };
-    }
-
-    // 非流式读取完整响应
-    const fullText = await _collectSSEText(response);
-    if (!fullText || fullText.trim().length < 50) {
-      return { success: false, error: 'AI 返回内容过短，请重试' };
-    }
-
-    return { success: true, optimizedPrompt: fullText.trim() };
-  } catch (err) {
-    console.error('[Experts] Optimize host prompt failed:', err);
-    return { success: false, error: `优化失败: ${err.message}` };
-  }
-});
-
-// 辅助：收集 SSE 流式响应的完整文本
-async function _collectSSEText(response) {
-  const decoder = new TextDecoder();
-  const reader = response.body.getReader();
-  let buffer = '';
-  let fullText = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
-      if (line.startsWith('data:')) {
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') return fullText;
-        try {
-          const json = JSON.parse(data);
-          // V2 格式
-          if (json.type === 'text.delta' && json.data?.text) {
-            fullText += json.data.text;
-          } else if (json.type === 'message.done' || json.type === 'response.completed') {
-            return fullText;
-          }
-          // V1 格式兼容
-          if (json.event === 'reply' && json.payload?.content) {
-            fullText += json.payload.content;
-            if (json.payload.is_final) return fullText;
-          }
-        } catch (e) { /* 忽略非 JSON 行 */ }
-      }
-    }
-  }
-  return fullText;
-}
-
 // 记忆系统相关
 ipcMain.handle('get-memories', async (event, options) => {
   if (!memoryStore) return { memories: [] };
@@ -10736,6 +9684,7 @@ ipcMain.handle('clipboard:get-config', async () => {
     split_prompt_enabled: getSetting('clipboard_split_prompt_enabled') !== false,
     expert_auto_process: getSetting('clipboard_expert_auto_process') !== false,
     pause_on_lock: getSetting('clipboard_pause_on_lock') !== false,
+    laya_tagging_enabled: getSetting('laya_tagging_enabled') !== false,
     stable_timeout_normal: parseInt(getSetting('clipboard_stable_timeout_normal')) || 3000,
     stable_timeout_highfreq: parseInt(getSetting('clipboard_stable_timeout_highfreq')) || 5000,
     stable_timeout_ultrafreq: parseInt(getSetting('clipboard_stable_timeout_ultrafreq')) || 8000,
@@ -10751,29 +9700,47 @@ ipcMain.handle('clipboard:get-config', async () => {
   };
 });
 
-// 更新剪贴板监控配置
-ipcMain.handle('clipboard:update-config', async (event, config) => {
-  const allowedKeys = [
-    'clipboard_buffer_enabled', 'clipboard_freq_enabled', 'clipboard_association_enabled',
-    'clipboard_split_prompt_enabled', 'clipboard_expert_auto_process', 'clipboard_pause_on_lock',
-    'clipboard_stable_timeout_normal', 'clipboard_stable_timeout_highfreq',
-    'clipboard_stable_timeout_ultrafreq', 'clipboard_max_fragments', 'clipboard_max_total_length',
-    'clipboard_freq_active', 'clipboard_freq_normal', 'clipboard_freq_idle', 'clipboard_freq_disabled',
-    'clipboard_active_threshold', 'clipboard_idle_threshold'
-  ];
-  for (const [key, value] of Object.entries(config)) {
-    if (allowedKeys.includes(key)) {
+// 剪贴板配置写入（IPC 与对话配置服务共用，保持同一份白名单与实时生效逻辑）
+const CLIPBOARD_CONFIG_KEYS = [
+  'clipboard_buffer_enabled', 'clipboard_freq_enabled', 'clipboard_association_enabled',
+  'clipboard_split_prompt_enabled', 'clipboard_expert_auto_process', 'clipboard_pause_on_lock',
+  'laya_tagging_enabled',
+  'clipboard_stable_timeout_normal', 'clipboard_stable_timeout_highfreq',
+  'clipboard_stable_timeout_ultrafreq', 'clipboard_max_fragments', 'clipboard_max_total_length',
+  'clipboard_freq_active', 'clipboard_freq_normal', 'clipboard_freq_idle', 'clipboard_freq_disabled',
+  'clipboard_active_threshold', 'clipboard_idle_threshold'
+];
+
+function applyClipboardConfig(config) {
+  for (const [key, value] of Object.entries(config || {})) {
+    if (CLIPBOARD_CONFIG_KEYS.includes(key)) {
       setSetting(key, value);
     }
   }
-  console.log('[Clipboard] Config updated:', config);
   // 通知 scheduler 更新频率配置（实时生效，无需重启）
   const scheduler = getScheduler();
   if (scheduler && scheduler.updateFreqConfig) {
     scheduler.updateFreqConfig();
   }
+}
+
+// 更新剪贴板监控配置
+ipcMain.handle('clipboard:update-config', async (event, config) => {
+  applyClipboardConfig(config);
+  console.log('[Clipboard] Config updated:', config);
   return { success: true };
 });
+
+// 从模型输出中提取 JSON（兼容代码块包裹与多余文本）
+// 共享 helper：ai/router（下方 3429 行区域）与 main-process/ipc/recsummary.js 均在使用
+function _extractJson(text) {
+  if (!text) throw new Error('模型未返回内容');
+  let t = text.trim();
+  t = t.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  const s = t.indexOf('{'), e = t.lastIndexOf('}');
+  if (s !== -1 && e > s) t = t.slice(s, e + 1);
+  return JSON.parse(t);
+}
 
 // 🔧 剪贴板自诊断命令（DevTools 中调用: await window.electronAPI.clipboardDiagnostic()）
 ipcMain.handle('clipboard:diagnostic', async () => {
@@ -10844,7 +9811,7 @@ ipcMain.handle('clipboard:diagnostic', async () => {
   };
 
   // 4.5 聚类调用统计
-  diag.clusteringCalls = getClusteringCallStats();
+  diag.clusteringCalls = knowledgeIpc.getClusteringCallStats();
 
   // 5. 关键设置
   diag.settings = {
@@ -10908,227 +9875,6 @@ ipcMain.handle('audit:cleanup', async () => {
   return { success: true };
 });
 
-// ========== v3.1: 向量数据库 IPC ==========
-
-/**
- * 启动时一致性检查：检测向量索引与原始数据的差异
- */
-async function _checkVectorConsistency() {
-  if (!vectorIndex || !vectorIndex.initialized) return;
-  try {
-    const status = vectorIndex.getStatus();
-    const noteCount = notebook ? notebook.getAllNotes().length : 0;
-    const memoryCount = memoryStore ? (memoryStore.memories?.length || 0) : 0;
-    const taskCount = db?.data?.tasks?.length || 0;
-    const indexedNoteCount = status.collections.notes?.docCount || 0;
-    const indexedMemoryCount = status.collections.memories?.docCount || 0;
-    const indexedTaskCount = status.collections.tasks?.docCount || 0;
-
-    const totalDataCount = noteCount + memoryCount + taskCount;
-    const totalIndexedCount = indexedNoteCount + indexedMemoryCount + indexedTaskCount;
-
-    // 如果索引为0但有数据，或索引量与数据量差异超过20%，全量重建
-    if (totalDataCount > 0 && (totalIndexedCount === 0 || totalIndexedCount < totalDataCount * 0.8)) {
-      console.log(`[Vector] Consistency check: data=${totalDataCount} vs indexed=${totalIndexedCount}, auto-rebuilding...`);
-      const notes = notebook ? notebook.getAllNotes() : [];
-      const memories = memoryStore ? (memoryStore.memories || []) : [];
-      const tasks = db?.data?.tasks || [];
-      const result = await vectorIndex.rebuildAll(notes, memories, tasks, []);
-      console.log('[Vector] Auto-rebuild complete:', result);
-    } else {
-      console.log(`[Vector] Consistency check passed: notes=${noteCount}/${indexedNoteCount}, memories=${memoryCount}/${indexedMemoryCount}, tasks=${taskCount}/${indexedTaskCount}`);
-    }
-  } catch (e) {
-    console.error('[Vector] Consistency check failed:', e.message);
-  }
-}
-
-// 混合语义搜索
-ipcMain.handle('vector:search', async (event, { query, sources, category, timeRange, limit, topK }) => {
-  if (!vectorIndex || !vectorIndex.initialized) {
-    return { success: false, error: 'Vector index not initialized', results: [] };
-  }
-  try {
-    const results = await vectorIndex.hybridSearch(query, { sources, category, timeRange, limit, topK });
-    return { success: true, results };
-  } catch (e) {
-    console.error('[Vector] search failed:', e.message);
-    return { success: false, error: e.message, results: [] };
-  }
-});
-
-// 笔记语义搜索
-ipcMain.handle('vector:search-notes', async (event, { query, category, limit }) => {
-  if (!vectorIndex || !vectorIndex.initialized) {
-    return { success: false, error: 'Vector index not initialized', results: [] };
-  }
-  try {
-    const results = await vectorIndex.hybridSearch(query, { sources: ['notes'], category, limit: limit || 20, topK: limit || 20 });
-    return { success: true, results };
-  } catch (e) {
-    return { success: false, error: e.message, results: [] };
-  }
-});
-
-// RAG 上下文检索
-ipcMain.handle('vector:retrieve-rag', async (event, { query, intent, mode }) => {
-  if (!unifiedContextLayer) {
-    return { success: false, error: 'Context layer not initialized', context: '', sources: [] };
-  }
-  try {
-    const result = await unifiedContextLayer.retrieve(query, { intent, mode: mode || 'adp' });
-    return { success: true, ...result };
-  } catch (e) {
-    console.error('[Vector] RAG retrieve failed:', e.message);
-    return { success: false, error: e.message, context: '', sources: [] };
-  }
-});
-
-// CC 模式上下文检索
-ipcMain.handle('vector:retrieve-cc', async (event, { query, workdir }) => {
-  if (!unifiedContextLayer) {
-    return { success: false, error: 'Context layer not initialized', context: '', sources: [] };
-  }
-  try {
-    const result = await unifiedContextLayer.retrieve(query, {
-      mode: 'cc',
-      topK: 5,
-      tokenBudget: 1000,
-      sources: ['memories', 'notes'],
-    });
-    return { success: true, ...result };
-  } catch (e) {
-    return { success: false, error: e.message, context: '', sources: [] };
-  }
-});
-
-// 全量重建索引
-ipcMain.handle('vector:rebuild', async () => {
-  if (!vectorIndex || !vectorIndex.initialized) {
-    return { success: false, error: 'Vector index not initialized' };
-  }
-  try {
-    const notes = notebook ? notebook.getAllNotes() : [];
-    const memories = memoryStore ? (memoryStore.memories || []) : [];
-    const tasks = db?.data?.tasks || [];
-    const result = await vectorIndex.rebuildAll(notes, memories, tasks, []);
-    return { success: true, ...result };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 索引状态
-ipcMain.handle('vector:status', async () => {
-  if (!vectorIndex) return { success: false, initialized: false };
-  return {
-    success: true,
-    ...vectorIndex.getStatus(),
-    queue: vectorQueue?.getStats(),
-    // v3.1.2: 诊断信息
-    embeddingProvider: embeddingService?.getProvider?.() || 'unknown',
-    embeddingDim: embeddingService?.getDimension?.() || 0,
-    contextLayerReady: !!unifiedContextLayer,
-    contextLayerSkipped: unifiedContextLayer ? null : 'unifiedContextLayer is null (vectorIndex init may have failed)',
-  };
-});
-
-// 浏览向量库内容（分页查看）
-ipcMain.handle('vector:browse', async (event, { collection, limit, offset }) => {
-  if (!vectorIndex || !vectorIndex.initialized) {
-    return { success: false, error: 'Vector index not initialized', docs: [] };
-  }
-  const col = vectorIndex.collections[collection];
-  if (!col) return { success: false, error: 'Collection not found: ' + collection, docs: [] };
-
-  try {
-    const stats = col.stats;
-    const topk = Math.min(limit || 50, 200);
-    // 用空 filter 查询所有，利用 topk 限制
-    const results = col.querySync({ topk, filter: '' });
-    const start = offset || 0;
-    const paged = results.slice(start, start + topk);
-
-    return {
-      success: true,
-      collection,
-      total: stats.docCount,
-      docs: paged.map(doc => {
-        const f = doc.fields || {};
-        return {
-          id: doc.id,
-          score: doc.score,
-          title: f.title || f.content?.substring(0, 60) || f.note_id || f.memory_id || f.task_id || f.atom_id || doc.id,
-          content: f.content?.substring(0, 200) || '',
-          category: f.category || '',
-          type: f.type || '',
-          status: f.status || '',
-          created_at: f.created_at ? new Date(f.created_at).toLocaleString('zh-CN') : '',
-          source_id: f.note_id || f.memory_id || f.task_id || f.atom_id || '',
-        };
-      }),
-    };
-  } catch (e) {
-    return { success: false, error: e.message, docs: [] };
-  }
-});
-
-// 向量库搜索测试
-ipcMain.handle('vector:debug-search', async (event, { query, collection, topK }) => {
-  if (!vectorIndex || !vectorIndex.initialized) {
-    return { success: false, error: 'Vector index not initialized', results: [] };
-  }
-  try {
-    const sources = collection ? [collection] : ['notes', 'memories', 'tasks', 'knowledge'];
-    const results = await vectorIndex.hybridSearch(query, { sources, topK: topK || 10, limit: topK || 10 });
-    return { success: true, query, results };
-  } catch (e) {
-    return { success: false, error: e.message, results: [] };
-  }
-});
-
-// 队列状态
-ipcMain.handle('vector:queue-status', async () => {
-  if (!vectorQueue) return { success: false };
-  return { success: true, ...vectorQueue.getStats() };
-});
-
-// v3.1.2: 诊断 — 测试统一上下文层检索（从 DevTools 调用）
-ipcMain.handle('vector:diagnose-context', async (event, { query }) => {
-  const result = {
-    embeddingProvider: embeddingService?.getProvider?.() || 'unknown',
-    embeddingDim: embeddingService?.getDimension?.() || 0,
-    vectorIndexInitialized: !!vectorIndex?.initialized,
-    contextLayerReady: !!unifiedContextLayer,
-  };
-
-  if (!unifiedContextLayer) {
-    result.error = 'unifiedContextLayer is null — vectorIndex.init() may have failed. Check main process logs for [Vector] errors.';
-    return result;
-  }
-
-  try {
-    const retrieveResult = await unifiedContextLayer.retrieve(query || '测试查询', {
-      mode: 'cc',
-      topK: 5,
-      sources: ['notes', 'memories', 'tasks'],
-    });
-    result.retrieve = {
-      context_length: retrieveResult.context?.length || 0,
-      sources_count: retrieveResult.sources?.length || 0,
-      sources: retrieveResult.sources?.map(s => ({ type: s.source_type, title: (s.title || '').substring(0, 30), score: s.score?.toFixed(4) })),
-      meta: retrieveResult.retrieval_meta,
-    };
-    if (retrieveResult.context) {
-      result.context_preview = retrieveResult.context.substring(0, 200);
-    }
-  } catch (e) {
-    result.error = 'Retrieve failed: ' + e.message;
-  }
-
-  return result;
-});
-
 // v3.1: 记忆利用率统计
 ipcMain.handle('memory:utilization', async () => {
   if (!memoryActivation) return { success: false };
@@ -11184,643 +9930,339 @@ ipcMain.on('sync-log', (event, msg) => {
   console.log('[Renderer]', msg);
 });
 
-// ========== 语音 ASR 实时识别 IPC 处理器 ==========
-
-const { ASREngine } = require('./src/scripts/asr-engine');
-
-let asrEngine = null;
-let asrWebContents = null;
-
-// macOS 麦克风权限检查
-ipcMain.handle('asr:check-mic-permission', async () => {
-  try {
-    if (process.platform === 'darwin') {
-      const status = systemPreferences.getMediaAccessStatus('microphone');
-      console.log('[ASR] macOS microphone permission status:', status);
-      if (status === 'not-determined') {
-        // 请求权限
-        const result = await systemPreferences.askForMediaAccess('microphone');
-        console.log('[ASR] askForMediaAccess result:', result);
-        return { granted: result, status: result ? 'granted' : 'denied' };
-      }
-      return { granted: status === 'granted', status };
-    }
-    // 非 macOS 默认有权限
-    return { granted: true, status: 'granted' };
-  } catch (e) {
-    console.error('[ASR] check-mic-permission error:', e);
-    return { granted: false, status: 'error', error: e.message };
-  }
-});
-
-// ASR 配置读写
-ipcMain.handle('asr:get-config', async () => {
-  return {
-    provider: getSetting('asr_provider') || 'volcano',
-    volcano: {
-      appId: getSetting('asr_volcano_appId') || '',
-      token: getSetting('asr_volcano_token') || '',
-      cluster: getSetting('asr_volcano_cluster') || 'volcengine_streaming_common',
-    },
-    tencent: {
-      appId: getSetting('asr_tencent_appId') || '',
-      secretId: getSetting('asr_tencent_secretId') || '',
-      secretKey: getSetting('asr_tencent_secretKey') || '',
-      engineModelType: getSetting('asr_tencent_engineModelType') || '16k_zh_en',
-    },
-  };
-});
-
-ipcMain.handle('asr:set-config', async (event, config) => {
-  if (config.provider !== undefined) setSetting('asr_provider', config.provider);
-  if (config.volcano) {
-    if (config.volcano.appId !== undefined) setSetting('asr_volcano_appId', config.volcano.appId);
-    if (config.volcano.token !== undefined) setSetting('asr_volcano_token', config.volcano.token);
-    if (config.volcano.cluster !== undefined) setSetting('asr_volcano_cluster', config.volcano.cluster);
-  }
-  if (config.tencent) {
-    if (config.tencent.appId !== undefined) setSetting('asr_tencent_appId', config.tencent.appId);
-    if (config.tencent.secretId !== undefined) setSetting('asr_tencent_secretId', config.tencent.secretId);
-    if (config.tencent.secretKey !== undefined) setSetting('asr_tencent_secretKey', config.tencent.secretKey);
-    if (config.tencent.engineModelType !== undefined) setSetting('asr_tencent_engineModelType', config.tencent.engineModelType);
-  }
-  return { success: true };
-});
-
-// 启动 ASR 识别
-ipcMain.handle('asr:start', async (event, params) => {
-  // 清理上次的资源
-  _stopFfmpegPipe();
-  if (asrEngine) {
-    await asrEngine.stop();
-    asrEngine = null;
-  }
-
-  asrWebContents = event.sender;
-  const provider = params.provider || getSetting('asr_provider') || 'volcano';
-  let providerConfig;
-
-  if (provider === 'volcano') {
-    providerConfig = {
-      appId: getSetting('asr_volcano_appId') || '',
-      token: getSetting('asr_volcano_token') || '',
-      cluster: getSetting('asr_volcano_cluster') || 'volcengine_streaming_common',
-    };
-    if (!providerConfig.appId || !providerConfig.token) {
-      return { success: false, error: '火山引擎 ASR 未配置，请在设置中填写 AppID 和 Token' };
-    }
-  } else if (provider === 'tencent') {
-    providerConfig = {
-      appId: (getSetting('asr_tencent_appId') || '').trim(),
-      secretId: (getSetting('asr_tencent_secretId') || '').trim(),
-      secretKey: (getSetting('asr_tencent_secretKey') || '').trim(),
-      engineModelType: getSetting('asr_tencent_engineModelType') || '16k_zh_en',
-    };
-    if (!providerConfig.appId || !providerConfig.secretId || !providerConfig.secretKey) {
-      return { success: false, error: '腾讯云 ASR 未配置，请在设置中填写 AppID、SecretID 和 SecretKey' };
-    }
-  } else {
-    return { success: false, error: `不支持的 ASR 供应商: ${provider}` };
-  }
-
-  try {
-    asrEngine = new ASREngine(provider, providerConfig);
-
-    asrEngine.onResult = (text, isFinal, accumulatedText) => {
-      if (asrWebContents && !asrWebContents.isDestroyed()) {
-        asrWebContents.send('asr:result', { text, isFinal, accumulatedText });
-      }
-    };
-    asrEngine.onError = (err) => {
-      console.error('[ASR] Error:', err.message);
-      if (asrWebContents && !asrWebContents.isDestroyed()) {
-        asrWebContents.send('asr:error', { message: err.message });
-      }
-    };
-    asrEngine.onStart = () => {
-      if (asrWebContents && !asrWebContents.isDestroyed()) {
-        asrWebContents.send('asr:started', { provider });
-      }
-    };
-
-    await asrEngine.connect();
-    return { success: true, provider };
-  } catch (e) {
-    asrEngine = null;
-    return { success: false, error: e.message };
-  }
-});
-
-// ── WebM→PCM 转换管道（使用 ffmpeg）
-let ffmpegProc = null;
-let ffmpegPcmBuffer = Buffer.alloc(0);
-
-function _startFfmpegPipe() {
-  if (ffmpegProc) return;
-  const { spawn } = require('child_process');
-  const path = require('path');
-  const fs = require('fs');
-  // 优先使用打包的 ffmpeg，回退到系统安装
-  let ffmpegPath = process.env.FFMPEG_PATH;
-  if (!ffmpegPath) {
-    const arch = process.arch; // 'arm64' or 'x64'
-    const bundledName = arch === 'arm64' ? 'ffmpeg-arm64' : 'ffmpeg-x64';
-
-    // 尝试多个可能的路径
-    const candidates = [];
-    if (app.isPackaged) {
-      // asarUnpack 模式：resources/** 解包到 app.asar.unpacked/resources/
-      candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'bin', bundledName));
-      // extraResources 模式（如果配置了 extraResources）
-      candidates.push(path.join(process.resourcesPath, 'bin', bundledName));
-      // 直接在 resourcesPath 下
-      candidates.push(path.join(process.resourcesPath, 'resources', 'bin', bundledName));
-    }
-    // 开发模式
-    candidates.push(path.join(__dirname, 'resources', 'bin', bundledName));
-    // 回退：PATH 中的 ffmpeg
-    candidates.push('ffmpeg');
-
-    ffmpegPath = null;
-    for (const candidate of candidates) {
-      try {
-        if (candidate === 'ffmpeg') {
-          // 检查系统 PATH 中是否有 ffmpeg
-          const { execSync } = require('child_process');
-          execSync('which ffmpeg', { stdio: 'pipe' });
-          ffmpegPath = 'ffmpeg';
-          console.log('[FFmpeg] Using system PATH');
-          break;
-        }
-        // 检查文件存在
-        fs.accessSync(candidate, fs.constants.F_OK);
-        // 确保有执行权限（打包后可能丢失）
-        try {
-          fs.chmodSync(candidate, 0o755);
-        } catch (e) {
-          console.warn('[FFmpeg] chmod failed:', candidate, e.message);
-        }
-        // 再次验证可执行
-        fs.accessSync(candidate, fs.constants.X_OK);
-        ffmpegPath = candidate;
-        console.log('[FFmpeg] Using bundled:', ffmpegPath);
-        break;
-      } catch (e) {
-        console.log('[FFmpeg] Candidate not usable:', candidate, e.message);
-      }
-    }
-
-    if (!ffmpegPath) {
-      console.error('[FFmpeg] No ffmpeg found in any candidate path');
-      // 最后回退，即使可能失败
-      ffmpegPath = candidates[candidates.length - 2] || candidates[0];
-    }
-  }
-  ffmpegProc = spawn(ffmpegPath, [
-    '-hide_banner', '-loglevel', 'error',
-    '-f', 'webm',         // 输入格式
-    '-i', 'pipe:0',       // 从 stdin 读
-    '-f', 's16le',        // 输出原始 PCM (signed 16-bit little-endian)
-    '-ar', '16000',       // 采样率 16kHz
-    '-ac', '1',           // 单声道
-    'pipe:1'              // 输出到 stdout
-  ]);
-
-  ffmpegProc.stdout.on('data', (pcmChunk) => {
-    if (!asrEngine) return;
-    // 分成 6400 字节的小包（16kHz * 16bit * 200ms = 6400 bytes）发送
-    ffmpegPcmBuffer = Buffer.concat([ffmpegPcmBuffer, pcmChunk]);
-    const chunkSize = 6400;
-    while (ffmpegPcmBuffer.length >= chunkSize) {
-      asrEngine.sendAudioChunk(ffmpegPcmBuffer.slice(0, chunkSize));
-      ffmpegPcmBuffer = ffmpegPcmBuffer.slice(chunkSize);
-    }
-  });
-
-  ffmpegProc.stderr.on('data', (d) => {
-    const msg = d.toString().trim();
-    if (msg) console.error('[FFmpeg]', msg);
-  });
-
-  ffmpegProc.on('close', (code) => {
-    console.log('[FFmpeg] process closed, code:', code);
-    ffmpegProc = null;
-    ffmpegPcmBuffer = Buffer.alloc(0);
-  });
-
-  ffmpegProc.on('error', (err) => {
-    console.error('[FFmpeg] spawn error:', err.message, 'path was:', ffmpegPath);
-    ffmpegProc = null;
-  });
-}
-
-function _stopFfmpegPipe() {
-  if (ffmpegProc) {
-    try { ffmpegProc.stdin.end(); } catch (_) {}
-    ffmpegProc = null;
-  }
-  ffmpegPcmBuffer = Buffer.alloc(0);
-}
-
-// 发送音频片段（WebM/Opus → ffmpeg → PCM → ASR）
-ipcMain.handle('asr:audio-chunk', async (event, data) => {
-  if (!asrEngine) return { success: false };
-  try {
-    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
-
-    // 启动 ffmpeg 管道（首次调用时）
-    if (!ffmpegProc) {
-      _startFfmpegPipe();
-    }
-
-    // 把 WebM 数据写入 ffmpeg stdin
-    if (ffmpegProc && ffmpegProc.stdin.writable) {
-      ffmpegProc.stdin.write(buffer);
-    }
-
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 停止 ASR 识别
-ipcMain.handle('asr:stop', async () => {
-  // 先停止 ffmpeg 管道（flush 剩余数据）
-  _stopFfmpegPipe();
-
-  if (!asrEngine) return { success: true, text: '' };
-  try {
-    // 等待 ffmpeg 输出完成（给点时间让剩余 PCM 发出去）
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const text = await asrEngine.stop();
-    const result = { success: true, text: text || asrEngine.getAccumulatedText() };
-    asrEngine = null;
-    return result;
-  } catch (e) {
-    asrEngine = null;
-    return { success: false, error: e.message };
-  }
-});
-
-// ========== 记事本相关IPC处理器 ==========
-
-ipcMain.handle('notebook-add-note', async (event, note) => {
-  if (!notebook) return { success: false };
-  const result = notebook.addNote(note);
-  // addNote 返回 null 表示当天重复内容
-  if (!result) return { success: true, duplicate: true, note: null };
-  // v3.1: 异步向量化
-  vectorQueue?.enqueue('upsert', 'notes', result);
-  return { success: true, note: result };
-});
-
-ipcMain.handle('notebook-search', async (event, query) => {
-  if (!notebook) return { notes: [] };
-  return { notes: notebook.searchNotes(query) };
-});
-
-ipcMain.handle('notebook-get-notes', async (event, category) => {
-  if (!notebook) return { notes: [] };
-  return { notes: notebook.getNotesByCategory(category) };
-});
-
-// 读取记事本图片（返回 base64 data URL，前端直接用 <img src=...>）
-ipcMain.handle('notebook:get-image', async (event, imagePath) => {
-  try {
-    if (!imagePath || imagePath.includes('..')) return { success: false, error: 'Invalid path' };
-
-    // 服务端路径格式: "user_xxx/filename.png" → 尝试读取本地缓存 images/sync_filename.png
-    let localImagePath = imagePath;
-    if (isServerImagePath(imagePath)) {
-      const localFilename = serverPathToLocalFilename(imagePath);
-      localImagePath = `images/${localFilename}`;
-
-      // 如果本地缓存不存在，尝试从服务端下载
-      const fullLocalPath = path.join(app.getPath('userData'), 'notebook', localImagePath);
-      if (!fs.existsSync(fullLocalPath)) {
-        if (authState.isLoggedIn) {
-          let downloaded = false;
-          const server = getAuthServer();
-          const baseUrl = server.configUrl || server.authUrl;
-
-          // 方式1：通过静态 URL 直接下载（无需认证，express.static 公开访问）
-          try {
-            const staticUrl = `${baseUrl}/memora/uploads/note-images/${imagePath}`;
-            console.log('[Notebook] Downloading image from server (static):', staticUrl.substring(0, 80) + '...');
-            const res = await fetch(staticUrl, { signal: AbortSignal.timeout(15000) });
-            if (res.ok) {
-              const buffer = Buffer.from(await res.arrayBuffer());
-              if (buffer.length > 100) {  // 忽略损坏的小文件
-                fs.mkdirSync(path.dirname(fullLocalPath), { recursive: true });
-                fs.writeFileSync(fullLocalPath, buffer);
-                console.log('[Notebook] ✅ Image downloaded (static):', imagePath, `(${(buffer.length / 1024).toFixed(1)}KB)`);
-                downloaded = true;
-              } else {
-                console.warn('[Notebook] Downloaded image too small (likely corrupted):', buffer.length, 'bytes');
-              }
-            } else {
-              console.warn('[Notebook] Static download failed:', res.status, '- trying authenticated API...');
-            }
-          } catch (downloadErr) {
-            console.warn('[Notebook] Static download error:', downloadErr.message, '- trying authenticated API...');
-          }
-
-          // 方式2：静态 URL 404 时，fallback 到带认证的 download API
-          // 通过 server_path 查询图片 ID，再通过 /notes/images/:id/download 下载
-          if (!downloaded) {
-            try {
-              console.log('[Notebook] Trying authenticated API for image:', imagePath);
-              // 先通过 server_path 查找图片元数据（必须用 GET，syncApiRequest 默认是 POST）
-              const listResult = await syncApiRequest(`/notes/images?limit=50`, { method: 'GET' });
-              if (listResult.ok && listResult.images) {
-                const imgMeta = listResult.images.find(img => img.server_path === imagePath);
-                if (imgMeta) {
-                  // 通过 image_id + JWT 认证下载
-                  const downloadUrl = `${baseUrl}/memora/sync/notes/images/${imgMeta.id}/download`;
-                  const downloadRes = await fetch(downloadUrl, {
-                    headers: { 'Authorization': `Bearer ${authState.token}` },
-                    signal: AbortSignal.timeout(15000)
-                  });
-                  if (downloadRes.ok) {
-                    const buffer = Buffer.from(await downloadRes.arrayBuffer());
-                    if (buffer.length > 100) {
-                      fs.mkdirSync(path.dirname(fullLocalPath), { recursive: true });
-                      fs.writeFileSync(fullLocalPath, buffer);
-                      console.log('[Notebook] ✅ Image downloaded (authenticated API):', imagePath, `(${(buffer.length / 1024).toFixed(1)}KB)`);
-                      downloaded = true;
-                    }
-                  } else {
-                    console.warn('[Notebook] Authenticated API download failed:', downloadRes.status);
-                  }
-                } else {
-                  console.warn('[Notebook] Image metadata not found on server:', imagePath);
-                }
-              }
-            } catch (apiErr) {
-              console.warn('[Notebook] Authenticated API download error:', apiErr.message);
-            }
-          }
-
-          if (!downloaded) {
-            return { success: false, error: 'Image download failed (static + API)', isServerPath: true };
-          }
-        } else {
-          console.warn('[Notebook] Image not cached and not logged in:', imagePath);
-          return { success: false, error: 'Image not cached, sync first', isServerPath: true };
-        }
-      }
-    }
-
-    const fullPath = path.join(app.getPath('userData'), 'notebook', localImagePath);
-    if (!fs.existsSync(fullPath)) return { success: false, error: 'File not found' };
-    const buffer = fs.readFileSync(fullPath);
-    const base64 = buffer.toString('base64');
-    const dataUrl = `data:image/png;base64,${base64}`;
-    return { success: true, dataUrl, size: buffer.length };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('notebook-get-note', async (event, id) => {
-  if (!notebook) return { note: null };
-  const note = notebook.getNoteById(id);
-  return { note: note };
-});
-
-ipcMain.handle('notebook-update-note', async (event, id, updates) => {
-  if (!notebook) return { success: false };
-  const result = notebook.updateNote(id, updates);
-  // 反馈闭环：分类变更记录
-  if (result && feedbackLogger && updates.category) {
-    const note = notebook.getNoteById(id);
-    if (note && note.analysis) {
-      feedbackLogger.recordFeedback({
-        module: 'clipboard_analysis',
-        action: 'edit',
-        trace_id: note.analysis.traceId || null,
-        ai_output: {
-          category: note.analysis.tags ? note.analysis.tags.join(',') : '',
-          is_task: note.analysis.isTask,
-          needs_recommendation: note.analysis.needsRecommendation
-        },
-        user_final: { category: updates.category },
-        context: { source_input: note.content?.substring(0, 100) },
-        reason: updates.category !== (note.analysis.isTask ? 'task' : 'general') ? '用户调整了分类' : '更新笔记'
-      });
-    }
-  }
-  // v3.1: 异步向量化更新
-  if (result) vectorQueue?.enqueue('upsert', 'notes', result);
-  return { success: result !== null, note: result };
-});
-
-ipcMain.handle('notebook-delete-note', async (event, id, reason) => {
-  if (!notebook) return { success: false };
-  // 反馈闭环：删除笔记 = AI 判定有误
-  const note = notebook.getNoteById(id);
-  if (note && feedbackLogger && note.analysis) {
-    feedbackLogger.recordFeedback({
-      module: 'clipboard_analysis',
-      action: 'reject',
-      trace_id: note.analysis.traceId || null,
-      ai_output: {
-        is_valid_info: true,
-        is_task: note.analysis.isTask,
-        category: note.category,
-        needs_recommendation: note.analysis.needsRecommendation,
-        tags: note.analysis.tags
-      },
-      user_final: { is_valid_info: false },
-      context: { source_input: note.content?.substring(0, 100) },
-      reason: reason || '用户删除了该笔记（AI 不应保存此内容）'
-    });
-    console.log('[Feedback] Note deleted - recorded as negative example');
-  }
-
-  // 图片笔记：同时删除服务端图片
-  if (note && (note.category === 'image' || note.imagePath)) {
-    try {
-      if (isServerImagePath(note.imagePath)) {
-        // 服务端路径，需要通过 API 查找图片 ID 并删除
-        const imgListResult = await syncApiRequest(`/notes/images?note_id=${id}&limit=1`, { method: 'GET' });
-        if (imgListResult.ok && imgListResult.images?.length > 0) {
-          const imgId = imgListResult.images[0].id;
-          await deleteNoteImage(imgId);
-          console.log('[Sync] Server image deleted for note', id, 'imageId:', imgId);
-        }
-      }
-      // 删除本地图片文件
-      if (note.imagePath) {
-        const localAbsPath = path.join(app.getPath('userData'), 'notebook', note.imagePath);
-        if (fs.existsSync(localAbsPath)) {
-          fs.unlinkSync(localAbsPath);
-          console.log('[Sync] Local image deleted:', note.imagePath);
-        }
-      }
-    } catch (e) {
-      console.warn('[Sync] Failed to delete image for note', id, ':', e.message);
-    }
-  }
-
-  const result = notebook.deleteNote(id);
-  // v3.1: 异步删除向量
-  vectorQueue?.enqueue('delete', 'notes', { id });
-  return { success: result !== null };
-});
-
-ipcMain.handle('notebook-delete-notes-by-category', async (event, category) => {
-  if (!notebook) return { success: false };
-  const deletedCount = notebook.deleteNotesByCategory(category);
-  return { success: true, deletedCount };
-});
-
 // 获取 userData 路径（供渲染进程构造本地文件路径）
 ipcMain.handle('get-user-data-path', async () => {
   return app.getPath('userData');
 });
 
-// ============= Agent 产物系统 =============
-const ARTIFACTS_CONFIG_KEY = 'agentArtifactsBasePath';
+// ============= 飞书云文档 / 豆包输出物（知识资产管理）=============
 
-function getArtifactsBasePath() {
-  const customPath = getSetting(ARTIFACTS_CONFIG_KEY);
-  if (customPath && fs.existsSync(customPath)) return customPath;
-  // 默认：userData/agent-artifacts/
-  const defaultPath = path.join(app.getPath('userData'), 'agent-artifacts');
-  if (!fs.existsSync(defaultPath)) fs.mkdirSync(defaultPath, { recursive: true });
-  return defaultPath;
+const DOUBAO_CHATS_DIR_DEFAULT = path.join(require('os').homedir(), 'Doubao', 'chats');
+const DOUBAO_DIR_CONFIG = () => path.join(app.getPath('userData'), 'doubao-dir.json');
+
+function getDoubaoChatsDir() {
+  try { return JSON.parse(fs.readFileSync(DOUBAO_DIR_CONFIG(), 'utf8')).path || DOUBAO_CHATS_DIR_DEFAULT; } catch (_) { return DOUBAO_CHATS_DIR_DEFAULT; }
+}
+function setDoubaoChatsDir(dirPath) {
+  fs.writeFileSync(DOUBAO_DIR_CONFIG(), JSON.stringify({ path: dirPath }));
+}
+const FEISHU_DOCS_STORE = () => path.join(app.getPath('userData'), 'feishu-docs.json');
+const DOUBAO_OUTPUTS_STORE = () => path.join(app.getPath('userData'), 'doubao-outputs.json');
+
+/** 执行 lark-cli 命令（异步 Promise 包装，不阻塞主线程，返回 { ok, data, error }） */
+function runLarkCli(args, timeoutMs = 30000) {
+  const { exec } = require('child_process');
+  const larkBin = (() => {
+    const { execSync } = require('child_process');
+    const candidates = [
+      execSync('which lark-cli', { encoding: 'utf8' }).trim(),
+      path.join(require('os').homedir(), '.local', 'bin', 'lark-cli'),
+    ].filter(Boolean);
+    for (const c of candidates) {
+      try { if (fs.statSync(c).isFile()) return c; } catch (_) {}
+    }
+    return null;
+  })();
+  if (!larkBin) {
+    return Promise.resolve({ ok: false, error: '未找到 lark-cli，请先执行：npm install -g @larksuiteoapi/cli 或 brew 安装' });
+  }
+  return new Promise((resolve) => {
+    const cmd = `"${larkBin}" ${args.map(a => `"${a}"`).join(' ')}`;
+    exec(cmd, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        if (err.killed) return resolve({ ok: false, error: 'lark-cli 执行超时' });
+        if (err.code !== 0) return resolve({ ok: false, error: (stderr || stdout || '').slice(0, 500) });
+        return resolve({ ok: false, error: `lark-cli 执行失败: ${err.message}` });
+      }
+      try {
+        return resolve({ ok: true, data: JSON.parse(stdout) });
+      } catch (_) {
+        return resolve({ ok: false, error: 'lark-cli 返回数据解析失败' });
+      }
+    });
+  });
 }
 
-// 获取保存目录
-ipcMain.handle('artifacts:get-base-path', async () => {
-  return { path: getArtifactsBasePath() };
-});
-
-// 更改保存目录
-ipcMain.handle('artifacts:change-dir', async () => {
-  const { dialog } = require('electron');
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: '选择 Agent 产物保存目录',
-    properties: ['openDirectory', 'createDirectory']
-  });
-  if (result.canceled || !result.filePaths?.[0]) return { path: null };
-  const chosenPath = result.filePaths[0];
-  setSetting(ARTIFACTS_CONFIG_KEY, chosenPath);
-  return { path: chosenPath };
-});
-
-// 在 Finder 中打开保存目录
-ipcMain.handle('artifacts:open-dir', async () => {
-  const { shell } = require('electron');
-  const dirPath = getArtifactsBasePath();
-  shell.openPath(dirPath);
-});
-
-// 列出所有产物（按日期子目录扫描）
-ipcMain.handle('artifacts:list', async () => {
-  const basePath = getArtifactsBasePath();
-  const artifacts = [];
-
-  try {
-    const entries = fs.readdirSync(basePath, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(basePath, entry.name);
-      if (entry.isDirectory()) {
-        // 日期子目录，如 2026-06-12
-        const dateFolder = entry.name;
+/** 从豆包会话文件中提取飞书文档 URL（白名单来源，与 doubaofilemanager 逻辑一致） */
+function extractFeishuUrlsFromDoubaoChats() {
+  const urls = new Set();
+  const pattern = /https:\/\/[a-zA-Z0-9.-]*larkoffice\.com\/[a-zA-Z0-9/_?=&-]+/g;
+  const textExts = new Set(['.txt', '.md', '.json', '.html', '.xml']);
+  const walk = (dir, depth) => {
+    if (depth > 4) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(p, depth + 1);
+      } else if (textExts.has(path.extname(e.name).toLowerCase()) && e.name.toLowerCase() !== '.ds_store') {
         try {
-          const files = fs.readdirSync(fullPath);
-          for (const file of files) {
-            // 过滤隐藏文件（以 . 开头）
-            if (file.startsWith('.')) continue;
-            const filePath = path.join(fullPath, file);
-            try {
-              const stat = fs.statSync(filePath);
-              if (stat.isFile()) {
-                const ext = file.split('.').pop()?.toLowerCase() || '';
-                artifacts.push({
-                  name: file,
-                  ext,
-                  path: filePath,
-                  size: stat.size,
-                  created_at: stat.birthtime?.toISOString() || stat.mtime?.toISOString() || '',
-                  dateFolder
-                });
-              }
-            } catch {}
-          }
-        } catch {}
-      } else if (entry.isFile()) {
-        // 过滤隐藏文件
-        if (entry.name.startsWith('.')) continue;
-        // 根目录下的文件（兼容旧数据）
-        const ext = entry.name.split('.').pop()?.toLowerCase() || '';
-        try {
-          const stat = fs.statSync(fullPath);
-          artifacts.push({
-            name: entry.name,
-            ext,
-            path: fullPath,
-            size: stat.size,
-            created_at: stat.birthtime?.toISOString() || stat.mtime?.toISOString() || '',
-            dateFolder: '未分类'
-          });
-        } catch {}
+          const content = fs.readFileSync(p, 'utf8');
+          const found = content.match(pattern);
+          if (found) for (const u of found) urls.add(u.replace(/[)】\]"']+$/, ''));
+        } catch (_) {}
       }
     }
-  } catch (err) {
-    console.error('[Artifacts] List error:', err);
+  };
+  const dDir = getDoubaoChatsDir();
+  if (fs.existsSync(dDir)) walk(dDir, 0);
+  return urls;
+}
+
+/** 读取飞书文档缓存 */
+function readFeishuDocs() {
+  try { return JSON.parse(fs.readFileSync(FEISHU_DOCS_STORE(), 'utf8')); } catch (_) { return []; }
+}
+
+/** 读取豆包输出物缓存 */
+function readDoubaoOutputs() {
+  try { return JSON.parse(fs.readFileSync(DOUBAO_OUTPUTS_STORE(), 'utf8')); } catch (_) { return []; }
+}
+
+// 飞书授权：检查状态（search:docs:read scope 是否有效）
+ipcMain.handle('feishu:auth-status', async () => {
+  const r = await runLarkCli(['docs', '+search', '--query', 'a', '--page-size', '1', '--as', 'user', '--json']);
+  if (r.ok) return { ok: true, authorized: true };
+  const msg = r.error || '';
+  if (msg.includes('token_missing') || msg.includes('need_user_authorization')) {
+    return { ok: true, authorized: false };
   }
-
-  // 按 created_at 倒序排序，同一任务的文件（时间相近）自然临近
-  artifacts.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-
-  return { artifacts };
+  return { ok: true, authorized: false, error: msg };
 });
 
-// 读取产物文件内容
-ipcMain.handle('artifacts:read', async (event, { filePath }) => {
-  try {
-    // 安全检查：文件路径必须在 basePath 下
-    const basePath = getArtifactsBasePath();
-    const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(path.resolve(basePath))) {
-      return { success: false, error: '非法路径' };
+// 飞书授权：发起（返回 verification_url + device_code）
+ipcMain.handle('feishu:auth-start', async () => {
+  const r = await runLarkCli(['auth', 'login', '--scope', 'search:docs:read', '--no-wait', '--json']);
+  if (!r.ok) return { ok: false, error: r.error };
+  const d = r.data?.data || r.data || {};
+  const verificationUrl = d.verification_url || d.verification_uri || '';
+  const deviceCode = d.device_code || '';
+  if (!verificationUrl || !deviceCode) {
+    return { ok: false, error: '未获取到授权链接', raw: JSON.stringify(r.data).slice(0, 300) };
+  }
+  return { ok: true, verificationUrl, deviceCode };
+});
+
+// 飞书授权：完成（用户浏览器确认后调用）
+// 注意：auth login --device-code 会阻塞等待浏览器授权（最长 10 分钟），
+// 即使超时飞书侧可能已发放 token，需二次验证
+ipcMain.handle('feishu:auth-finish', async (event, { deviceCode }) => {
+  // 使用较短的超时（60s），避免长时间阻塞
+  const r = await runLarkCli(['auth', 'login', '--device-code', deviceCode], 60000);
+  // 无论 auth login 是否返回 ok，都检查实际授权状态
+  const statusCheck = await runLarkCli(['docs', '+search', '--query', 'a', '--page-size', '1', '--as', 'user', '--json']);
+  if (statusCheck.ok) {
+    console.log('[Feishu] 授权完成（token 已就绪）');
+    return { ok: true };
+  }
+  // 既没拿到 token，auth login 也失败了
+  if (!r.ok) return { ok: false, error: (r.error || '').slice(0, 200) };
+  return { ok: true };
+});
+
+// 飞书同步：lark-cli 分页拉取全部飞书文档 → feishu-docs.json
+ipcMain.handle('feishu:sync', async (event, { maxPages = 20 } = {}) => {
+  let pageToken = null;
+  let added = 0, updated = 0, pages = 0;
+  const existing = readFeishuDocs();
+
+  while (pages < maxPages) {
+    const args = ['docs', '+search', '--query', '', '--page-size', '20', '--as', 'user', '--json'];
+    if (pageToken) args.push('--page-token', pageToken);
+    const r = await runLarkCli(args, 45000);
+    if (!r.ok) {
+      if (pages === 0) return { ok: false, error: r.error };
+      break;
     }
-    const content = fs.readFileSync(resolved, 'utf-8');
-    return { success: true, content };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
+    const items = r.data?.data?.results || [];
+    for (const item of items) {
+      const meta = item.result_meta || item.meta || {};
+      const title = item.title_highlighted || item.title || meta.title || '未命名文档';
+      const docType = (meta.doc_types || meta.doc_type || '').toLowerCase();
+      const url = meta.url || '';
+      if (!url) continue;
 
-// 删除产物文件
-ipcMain.handle('artifacts:delete', async (event, { filePath }) => {
-  try {
-    const basePath = getArtifactsBasePath();
-    const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(path.resolve(basePath))) {
-      return { success: false, error: '非法路径' };
+      const doc = existing.find((d) => d.url === url);
+      const record = {
+        title, doc_type: docType, url, token: meta.token || '',
+        update_time: meta.update_time_iso || meta.update_time || '',
+      };
+      if (doc) {
+        Object.assign(doc, record, { synced_at: new Date().toISOString() });
+        updated++;
+      } else {
+        existing.push({ id: `feishu-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, ...record, synced_at: new Date().toISOString() });
+        added++;
+      }
     }
-    fs.unlinkSync(resolved);
-    return { success: true };
+    pages++;
+    pageToken = r.data?.data?.page_token || '';
+    if (!pageToken) break;
+  }
+
+  fs.writeFileSync(FEISHU_DOCS_STORE(), JSON.stringify(existing, null, 2));
+
+  console.log(`[Feishu] 同步完成: +${added} ~${updated} (共 ${existing.length} 条，${pages} 页)`);
+  return { ok: true, added, updated, total: existing.length, pages };
+});
+
+// 飞书列表（支持关键词过滤）
+ipcMain.handle('feishu:list', async (event, { keyword = '' } = {}) => {
+  let docs = readFeishuDocs();
+  if (keyword) {
+    const kw = keyword.toLowerCase();
+    docs = docs.filter((d) => (d.title || '').toLowerCase().includes(kw) || (d.doc_type || '').toLowerCase().includes(kw));
+  }
+  docs.sort((a, b) => (b.synced_at || '').localeCompare(a.synced_at || ''));
+  return { docs, total: docs.length };
+});
+
+// 打开飞书文档
+ipcMain.handle('feishu:open', async (event, { url }) => {
+  try {
+    if (!/^https:\/\/[a-zA-Z0-9.-]*larkoffice\.com\//.test(url)) return { ok: false, error: '非法 URL' };
+    await require('electron').shell.openExternal(url);
+    return { ok: true };
   } catch (err) {
-    return { success: false, error: err.message };
+    return { ok: false, error: err.message };
   }
 });
 
-// 在 Finder 中显示文件
-ipcMain.handle('artifacts:show-in-folder', async (event, { filePath }) => {
-  try {
-    const { shell } = require('electron');
-    const basePath = getArtifactsBasePath();
-    const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(path.resolve(basePath))) return;
-    shell.showItemInFolder(resolved);
-  } catch {}
+// 豆包输出物扫描：按会话目录聚合 <自定义目录>/<日期>/<会话>
+ipcMain.handle('doubao:scan', async () => {
+  const dDir = getDoubaoChatsDir();
+  if (!fs.existsSync(dDir)) {
+    return { ok: false, error: `未找到豆包会话目录: ${dDir}` };
+  }
+  const SKIP_FILES = new Set(['.ds_store']);
+  const outputs = [];
+
+  let dates;
+  try { dates = fs.readdirSync(dDir, { withFileTypes: true }); } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  for (const dateEntry of dates) {
+    if (!dateEntry.isDirectory() || dateEntry.name.startsWith('.')) continue;
+    const dateDir = path.join(dDir, dateEntry.name);
+    let sessions;
+    try { sessions = fs.readdirSync(dateDir, { withFileTypes: true }); } catch (_) { continue; }
+    for (const sessEntry of sessions) {
+      if (!sessEntry.isDirectory() || sessEntry.name.startsWith('.')) continue;
+      const sessDir = path.join(dateDir, sessEntry.name);
+      const files = [];
+      let latestMtime = 0;
+      const walk = (dir, depth) => {
+        if (depth > 3) return;
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+        for (const e of entries) {
+          if (SKIP_FILES.has(e.name.toLowerCase())) continue;
+          const p = path.join(dir, e.name);
+          if (e.isDirectory()) {
+            walk(p, depth + 1);
+          } else {
+            try {
+              const stat = fs.statSync(p);
+              files.push({ name: e.name, path: p, ext: path.extname(e.name).slice(1).toLowerCase(), size: stat.size });
+              latestMtime = Math.max(latestMtime, stat.mtimeMs);
+            } catch (_) {}
+          }
+        }
+      };
+      walk(sessDir, 0);
+      if (files.length === 0) continue;
+      const types = [...new Set(files.map((f) => f.ext).filter(Boolean))];
+      outputs.push({
+        id: sessDir,
+        date: dateEntry.name,
+        session: sessEntry.name,
+        title: `${dateEntry.name} · ${sessEntry.name}`,
+        file_count: files.length,
+        types,
+        modified_at: new Date(latestMtime || Date.now()).toISOString(),
+        files,
+      });
+    }
+  }
+
+  outputs.sort((a, b) => b.modified_at.localeCompare(a.modified_at));
+  fs.writeFileSync(DOUBAO_OUTPUTS_STORE(), JSON.stringify(outputs, null, 2));
+  console.log(`[Doubao] 扫描完成: ${outputs.length} 个会话产物`);
+  return { ok: true, count: outputs.length };
 });
+
+// 豆包输出物列表（支持关键词过滤）
+ipcMain.handle('doubao:list', async (event, { keyword = '', type = '' } = {}) => {
+  let outputs = readDoubaoOutputs();
+  if (keyword) {
+    const kw = keyword.toLowerCase();
+    outputs = outputs.filter((o) => o.title.toLowerCase().includes(kw)
+      || o.files.some((f) => f.name.toLowerCase().includes(kw)));
+  }
+  if (type) outputs = outputs.filter((o) => o.types.includes(type));
+  return { outputs, total: outputs.length };
+});
+
+// 在 Finder 中显示豆包输出物
+ipcMain.handle('doubao:reveal', async (event, { dirPath }) => {
+  try {
+    const resolved = path.resolve(dirPath);
+    const dDir = getDoubaoChatsDir();
+    if (!resolved.startsWith(dDir)) return { ok: false, error: '非法路径' };
+    require('electron').shell.showItemInFolder(resolved);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// 打开豆包输出物文件
+ipcMain.handle('doubao:open', async (event, { filePath }) => {
+  try {
+    const resolved = path.resolve(filePath);
+    const dDir = getDoubaoChatsDir();
+    if (!resolved.startsWith(dDir)) return { ok: false, error: '非法路径' };
+    await require('electron').shell.openPath(resolved);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// 豆包工作目录管理
+ipcMain.handle('doubao:get-dir', async () => {
+  return { ok: true, path: getDoubaoChatsDir(), defaultPath: DOUBAO_CHATS_DIR_DEFAULT };
+});
+
+ipcMain.handle('doubao:set-dir', async (event, { dirPath }) => {
+  try {
+    const resolved = path.resolve(dirPath);
+    if (!fs.existsSync(resolved)) return { ok: false, error: `目录不存在: ${resolved}` };
+    if (!fs.statSync(resolved).isDirectory()) return { ok: false, error: '路径不是目录' };
+    setDoubaoChatsDir(resolved);
+    console.log(`[Doubao] 工作目录已设置为: ${resolved}`);
+    return { ok: true, path: resolved };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('doubao:pick-dir', async () => {
+  const { dialog } = require('electron');
+  const result = await dialog.showOpenDialog({
+    properties: ['openDirectory'],
+    title: '选择豆包会话目录',
+    defaultPath: getDoubaoChatsDir(),
+  });
+  if (result.canceled || !result.filePaths.length) return { ok: false, error: '取消选择' };
+  const dirPath = result.filePaths[0];
+  setDoubaoChatsDir(dirPath);
+  console.log(`[Doubao] 工作目录已设置为: ${dirPath}`);
+  return { ok: true, path: dirPath };
+});
+
 
 // ============= 会话导出/导入功能 =============
 
@@ -11847,7 +10289,7 @@ ipcMain.handle('session:export', async (event, { sessionData }) => {
     }
     
     // 3. 主进程收集并复制 artifacts 文件
-    const basePath = getArtifactsBasePath();
+    const basePath = artifactsIpc.getArtifactsBasePath();
     const artifactsDir = path.join(tempDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
     
@@ -12008,1462 +10450,40 @@ ipcMain.handle('read-data-file', async (event, fileName) => {
   }
 });
 
-// ===== 图谱语义检索 (GraphRAG) =====
-
-// 图谱文件导入：读取文件内容并提取文本
-ipcMain.handle('graph:read-file', async (event, filePath) => {
-  try {
-    const path = require('path');
-    const fs = require('fs');
-    const ext = path.extname(filePath).toLowerCase();
-    const fileName = path.basename(filePath);
-
-    if (['.txt', '.md', '.csv', '.json'].includes(ext)) {
-      const content = fs.readFileSync(filePath, 'utf-8');
-      return { success: true, text: content, fileName, ext: ext.slice(1) };
-    }
-
-    if (['.xlsx', '.xls'].includes(ext)) {
-      const XLSX = require('xlsx');
-      const workbook = XLSX.readFile(filePath);
-      const sheets = [];
-      workbook.SheetNames.forEach(name => {
-        const ws = workbook.Sheets[name];
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-        // 转为文本表格
-        const text = rows.map(r => r.map(c => String(c || '')).join('\t')).join('\n');
-        sheets.push(`=== 工作表: ${name} ===\n${text}`);
-      });
-      return { success: true, text: sheets.join('\n\n'), fileName, ext: ext.slice(1) };
-    }
-
-    if (ext === '.docx') {
-      // .docx 是 zip 文件，提取 word/document.xml 中的文本
-      const { execSync } = require('child_process');
-      try {
-        // 尝试用 unzip 提取
-        const tmpXml = `/tmp/docx_extract_${Date.now()}.xml`;
-        execSync(`unzip -p "${filePath}" word/document.xml > "${tmpXml}"`);
-        const xml = fs.readFileSync(tmpXml, 'utf-8');
-        fs.unlinkSync(tmpXml);
-        // 从 XML 中提取文本节点
-        const text = xml
-          .replace(/<w:p[^>]*>/g, '\n')
-          .replace(/<w:tab[^>]*\/>/g, '\t')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&amp;/g, '&')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-        return { success: true, text, fileName, ext: 'docx' };
-      } catch (extractErr) {
-        return { success: false, error: `无法解析 .docx 文件: ${extractErr.message}` };
-      }
-    }
-
-    if (ext === '.pdf') {
-      // PDF 文本提取：尝试用 pdftotext（系统命令）
-      const { execSync } = require('child_process');
-      try {
-        const tmpTxt = `/tmp/pdf_extract_${Date.now()}.txt`;
-        execSync(`pdftotext "${filePath}" "${tmpTxt}" 2>/dev/null`, { stdio: 'pipe' });
-        const text = fs.readFileSync(tmpTxt, 'utf-8');
-        fs.unlinkSync(tmpTxt);
-        return { success: true, text, fileName, ext: 'pdf' };
-      } catch {
-        return { success: false, error: 'PDF 解析需要安装 pdftotext（poppler）。请将 PDF 内容复制为文本后粘贴导入。' };
-      }
-    }
-
-    if (ext === '.doc') {
-      return { success: false, error: '不支持 .doc 旧格式，请另存为 .docx 或复制文本后粘贴导入。' };
-    }
-
-    // 其他格式尝试作为文本读取
-    const content = fs.readFileSync(filePath, 'utf-8');
-    return { success: true, text: content, fileName, ext: ext.slice(1) };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 图谱 AI 生成：从文本中提取实体和关系，返回结构化图谱数据
-ipcMain.handle('graph:generate-from-text', async (event, { text, existingContext }) => {
-  try {
-    // 限制输入文本长度（避免超出 Token 限制）
-    const maxChars = 50000;
-    const truncatedText = text.length > maxChars ? text.substring(0, maxChars) + '\n\n[... 文本已截断，仅分析前 ' + maxChars + ' 字符 ...]' : text;
-
-    const prompt = `你是一个人脉关系图谱分析专家。请从以下文本中提取所有人物、组织、行业、区域、产品等实体，以及它们之间的关系。
-
-## 已有图谱上下文（用于去重参考）
-${existingContext || '（无已有数据）'}
-
-## 文本内容
-${truncatedText}
-
-## 提取要求
-请提取以下类型的实体和关系，返回**纯JSON格式**（不要markdown代码块，不要解释文字）：
-
-{
-  "nodes": [
-    {
-      "label": "实体类型（必须是以下之一：Architect, Region, Industry, Customer, Sales, Case, Product, Partner, Channel, City）",
-      "name": "实体名称",
-      "properties": { "该实体的其他属性，如 role/tier/industryL1/industryL2/region 等" }
-    }
-  ],
-  "edges": [
-    {
-      "type": "关系类型（必须是以下之一：BELONGS_TO, COVERS, SUPPORTS, LEADS, LOCATED_IN, CROSS_REGION, COOPERATES, FOR, IN, USES, CUSTOMER_IN, CONTAINS, SOLD_BY, VIA_CHANNEL, PARTNER_WITH）",
-      "source": "源实体名称（必须与 nodes 中的 name 对应）",
-      "target": "目标实体名称（必须与 nodes 中的 name 对应）",
-      "properties": {}
-    }
-  ]
-}
-
-## 关系类型说明
-- BELONGS_TO: 架构师→区域（架构师属于某区域）
-- COVERS: 架构师→行业（架构师覆盖某行业）
-- SUPPORTS: 架构师→客户（架构师支持某客户）
-- LEADS: 架构师→案例（架构师主导某案例）
-- LOCATED_IN: 架构师→城市（架构师位于某城市）
-- CUSTOMER_IN: 客户→行业/区域（客户属于某行业或区域）
-- SOLD_BY: 客户→销售（客户由某销售负责）
-- VIA_CHANNEL: 客户→通路（客户通过某通路）
-- PARTNER_WITH: 客户→伙伴（客户与伙伴合作）
-- FOR: 案例→客户（案例属于某客户）
-- IN: 案例→行业（案例属于某行业）
-- USES: 案例→产品（案例使用某产品）
-- CONTAINS: 区域→城市（区域包含某城市）
-
-## 注意
-1. 只提取文本中明确提到的实体和关系，不要编造
-2. 实体名称用全称，不要缩写
-3. 如果文本是表格数据（如 Excel），每一行可能代表一个客户及其属性
-4. 如果已有图谱中存在同名实体，仍然提取它（后续合并时会自动去重）
-5. 返回纯 JSON，不要有任何 markdown 格式或解释文字`;
-
-    const { response } = await callAI({
-      module: 'graph_import',
-      category: 'lowvol',
-      messages: [
-        { role: 'system', content: '你是一个图谱数据提取专家，只输出纯JSON格式数据，不包含任何markdown或解释文字。' },
-        { role: 'user', content: prompt }
-      ],
-      structured: true
-    });
-
-    if (!response || !response.ok) {
-      return { success: false, error: 'AI 调用失败，请检查网络或 API 配置' };
-    }
-
-    const data = await response.json();
-    const content = data.choices?.[0]?.message?.content || '';
-    if (!content) {
-      return { success: false, error: 'AI 返回内容为空' };
-    }
-
-    // 解析 JSON（兼容 AI 可能返回 markdown 代码块的情况）
-    let jsonStr = content.trim();
-    const jsonMatch = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jsonMatch) jsonStr = jsonMatch[1].trim();
-    // 移除可能的前后多余文本
-    const firstBrace = jsonStr.indexOf('{');
-    const lastBrace = jsonStr.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      jsonStr = jsonStr.substring(firstBrace, lastBrace + 1);
-    }
-
-    const graphData = JSON.parse(jsonStr);
-    if (!graphData.nodes || !Array.isArray(graphData.nodes)) {
-      return { success: false, error: 'AI 返回的数据格式不正确：缺少 nodes 数组' };
-    }
-
-    console.log(`[Graph Import] AI extracted ${graphData.nodes?.length || 0} nodes, ${graphData.edges?.length || 0} edges`);
-    return { success: true, graphData };
-  } catch (e) {
-    console.error('[graph:generate-from-text] Error:', e);
-    return { success: false, error: e.message };
-  }
-});
-
-// 图谱实体提取 — 从自然语言查询中提取实体
-ipcMain.handle('graph:extract-entities', async (event, query) => {
-  try {
-    const extractPrompt = `你是一个实体提取助手。从用户的问题中提取以下实体类型，返回纯JSON格式（不要markdown，不要解释）：
-
-{
-  "architects": ["架构师姓名，如：邱毅、马磊"],
-  "regions": ["区域名称，如：华东、华北、华南"],
-  "industries": ["行业名称，如：金融、教育、能源"],
-  "customers": ["客户名称，如：重工集团、中国移动"],
-  "intent": "问题的核心意图，简短描述"
-}
-
-规则：
-1. 模糊匹配：用户说"重工集团"可能指"中国重工集团"等，提取原词即可
-2. 只提取明确提到的实体，不要猜测
-3. 如果没有某类实体，对应数组为空
-4. 意图描述不超过20字
-
-用户问题：${query}`;
-
-    const { response } = await callAI({
-      module: 'graph_entity_extract',
-      category: 'highvol',
-      messages: [
-        { role: 'system', content: '你是一个精确的实体提取助手，只输出纯JSON。' },
-        { role: 'user', content: extractPrompt }
-      ],
-      fetchOptions: { temperature: 0.1, response_format: { type: 'json_object' } },
-    });
-
-    if (response && response.ok) {
-      const data = await response.json();
-      const content = data.choices?.[0]?.message?.content || '{}';
-      const entities = JSON.parse(content);
-      return { success: true, entities };
-    }
-    return { success: false, error: 'LLM调用失败', entities: { architects: [], regions: [], industries: [], customers: [], intent: query } };
-  } catch (e) {
-    console.error('[graph:extract-entities] Error:', e);
-    return { success: false, error: e.message, entities: { architects: [], regions: [], industries: [], customers: [], intent: query } };
-  }
-});
-
-// 图谱语义检索 ADP 流式输出
-ipcMain.handle('graph:semantic-search', async (event, { query, graphContext }) => {
-  try {
-    // 使用统一的 ADP 配置获取
-    const adpConfig = await getADPConfigInternal();
-    const appKey = adpConfig.appKey;
-    const url = adpConfig.url;
-    const configSource = appKey ? (authState.isLoggedIn && remoteConfig?.adp ? 'cloud' : 'local') : 'default';
-
-    const sendSSE = (payload) => {
-      // 只通过 event.sender 发送（避免双通道导致前端收到重复事件）
-      try { event.sender.send('graph:sse-event', payload); } catch (e) {}
-    };
-
-    if (!appKey || appKey.trim() === '') {
-      console.warn('[GraphRAG] No ADP AppKey configured, returning error');
-      sendSSE({ type: 'error', error: '未配置 ADP AppKey，无法进行智能分析。请在设置中配置 ADP AppKey。' });
-      return { success: false, error: 'No ADP AppKey' };
-    }
-
-    const convId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-    const requestId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-
-    const systemRole = `你是一个人脉图谱分析助手。根据以下图谱数据回答用户的问题。
-
-## 图谱数据
-${graphContext}
-
-## 要求
-1. 基于图谱数据中的实际信息回答，不要编造
-2. 回答使用 Markdown 格式，支持表格、列表、标题
-3. 如果数据不足以回答，明确说明"图谱中暂无相关数据"
-4. 对于客户列表、架构师列表等结构化信息，优先使用 Markdown 表格展示
-5. 回答简洁专业，突出关键信息`;
-
-    const body = {
-      AppKey: appKey,
-      ConversationId: convId,
-      VisitorId: 'memora_graph_user',
-      Contents: [{ Type: 'text', Text: query }],
-      RequestId: requestId,
-      Incremental: true,
-      Stream: 'enable',
-      SystemRole: systemRole,
-    };
-
-    console.log(`[GraphRAG] Starting ADP stream, configSource=${configSource}, url=${url}`);
-
-    const fetchResponse = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-
-    if (!fetchResponse.ok) {
-      const errText = await fetchResponse.text();
-      sendSSE({ type: 'error', error: `ADP请求失败: ${fetchResponse.status} ${errText}` });
-      return { success: false, error: 'ADP request failed' };
-    }
-
-    // 立即返回成功，后续通过 IPC 事件流式推送每个 SSE event（与 AI 助手相同模式）
-    // 异步处理 SSE 流
-    (async () => {
-      const reader = fetchResponse.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEvent = '';
-      let currentData = '';
-      let fullText = '';
-      let firstDeltaLogged = false;
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.replace(/\r$/, '');
-
-            // 跳过 SSE 注释/心跳行
-            if (trimmed.startsWith(':')) continue;
-
-            if (trimmed.startsWith('event:')) {
-              currentEvent = trimmed.substring(6).trim();
-            } else if (trimmed.startsWith('data:')) {
-              // 累积 data（支持多行 data: 拼接）
-              currentData += trimmed.substring(5).trim();
-            } else if (trimmed === '') {
-              // SSE 事件边界（空行）— 完整事件处理
-              if (!currentData) {
-                currentEvent = '';
-                continue;
-              }
-
-              if (currentData === '[DONE]') {
-                console.log(`[GraphRAG] Stream done [DONE], total text: ${fullText.length}`);
-                sendSSE({ type: 'done' });
-                return;
-              }
-
-              try {
-                const parsed = JSON.parse(currentData);
-                const evt = currentEvent || parsed.Type || parsed.event || '';
-
-                // ADP V2 文本提取（仅 PascalCase，与 AI 助手一致）
-                const extractDeltaText = (obj) => {
-                  return obj.Text
-                    || obj.Content?.[0]?.Text
-                    || obj.payload?.content?.[0]?.text
-                    || obj.content?.[0]?.text
-                    || '';
-                };
-
-                // 完成事件
-                if (evt === 'message.done' || evt === 'response.completed' || evt === 'done') {
-                  console.log(`[GraphRAG] Done event: ${evt}, total text: ${fullText.length}`);
-                  sendSSE({ type: 'done' });
-                  return;
-                }
-
-                // 错误事件
-                if (evt === 'error') {
-                  const errMsg = parsed.Error?.Message || parsed.error?.message || parsed.message || 'ADP错误';
-                  console.error(`[GraphRAG] Error event: ${errMsg}`);
-                  sendSSE({ type: 'error', error: errMsg });
-                }
-                // text.replace 事件 — 替换全部内容
-                else if (evt === 'text.replace') {
-                  const replaceText = extractDeltaText(parsed);
-                  if (replaceText && !replaceText.startsWith('{"')) {
-                    fullText = replaceText;
-                    sendSSE({ type: 'replace', text: replaceText });
-                  }
-                }
-                // 增量文本事件（仅这些事件类型包含需要追加的文本，与 AI 助手 line 6032 一致）
-                else if (evt === 'text.delta' || evt === 'content.added' || evt === 'message.added') {
-                  const deltaText = extractDeltaText(parsed);
-                  if (deltaText) {
-                    fullText += deltaText;
-                    if (!firstDeltaLogged) {
-                      firstDeltaLogged = true;
-                      console.log(`[GraphRAG] First text.delta: "${deltaText.substring(0, 120)}" | event: ${evt}`);
-                    }
-                    sendSSE({ type: 'text', text: deltaText });
-                  }
-                }
-                // 其他事件（request_ack, response.created, response.processing, quote_info.added 等）不提取文本
-              } catch (e) {
-                // 非 JSON，忽略
-              }
-
-              // 重置当前事件
-              currentEvent = '';
-              currentData = '';
-            }
-          }
-        }
-
-        // 流自然结束（reader done），处理残留数据
-        if (currentData && currentData !== '[DONE]') {
-          try {
-            const parsed = JSON.parse(currentData);
-            const deltaText = parsed.Text
-              || parsed.Content?.[0]?.Text
-              || parsed.payload?.content?.[0]?.text
-              || parsed.content?.[0]?.text
-              || '';
-            if (deltaText && !deltaText.startsWith('{"')) {
-              sendSSE({ type: 'text', text: deltaText });
-              fullText += deltaText;
-            }
-          } catch (e) {}
-        }
-
-        console.log(`[GraphRAG] Stream ended naturally, total text: ${fullText.length}`);
-        sendSSE({ type: 'done' });
-      } catch (err) {
-        console.error('[GraphRAG] SSE stream error:', err);
-        sendSSE({ type: 'error', error: err.message });
-      }
-    })();
-
-    // 立即返回（SSE 流在后台异步推送）
-    return { success: true };
-  } catch (e) {
-    console.error('[graph:semantic-search] Error:', e);
-    const sendSSE = (payload) => {
-      try { event.sender.send('graph:sse-event', payload); } catch (err) {}
-    };
-    sendSSE({ type: 'error', error: e.message });
-    return { success: false, error: e.message };
-  }
-});
-
-// 保存产物（从 AI 对话中调用）
-ipcMain.handle('artifacts:save', async (event, { content, fileName, source }) => {
-  try {
-    const basePath = getArtifactsBasePath();
-    // 按日期创建子目录
-    const now = new Date();
-    const dateFolder = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const dateDir = path.join(basePath, dateFolder);
-    if (!fs.existsSync(dateDir)) fs.mkdirSync(dateDir, { recursive: true });
-
-    // 确保文件名安全
-    let safeName = (fileName || 'artifact').replace(/[<>:"/\\|?*]/g, '_');
-    // 如果文件名没有扩展名，根据内容推断
-    if (!path.extname(safeName)) {
-      if (content?.trim()?.startsWith('<!DOCTYPE') || content?.trim()?.startsWith('<html')) {
-        safeName += '.html';
-      } else if (content?.trim()?.startsWith('{') || content?.trim()?.startsWith('[')) {
-        safeName += '.json';
-      } else {
-        safeName += '.txt';
-      }
-    }
-
-    const filePath = path.join(dateDir, safeName);
-    fs.writeFileSync(filePath, content, 'utf-8');
-
-    console.log(`[Artifacts] Saved: ${filePath}`);
-    return { success: true, path: filePath, dateFolder, name: safeName };
-  } catch (err) {
-    console.error('[Artifacts] Save error:', err);
-    return { success: false, error: err.message };
-  }
-});
-
-// 从 URL 下载文件并保存到 Agent 产物目录
-ipcMain.handle('artifacts:download-and-save', async (event, { url, fileName }) => {
-  try {
-    const basePath = getArtifactsBasePath();
-    const now = new Date();
-    const dateFolder = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const dateDir = path.join(basePath, dateFolder);
-    if (!fs.existsSync(dateDir)) fs.mkdirSync(dateDir, { recursive: true });
-
-    // 从 URL 或 fileName 推断文件名
-    let safeName = fileName || url.split('/').pop()?.split('?')[0] || 'download';
-    // URL decode
-    try { safeName = decodeURIComponent(safeName); } catch {}
-    safeName = safeName.replace(/[<>:"/\\|?*]/g, '_');
-
-    const filePath = path.join(dateDir, safeName);
-
-    // 下载文件
-    const https = require('https');
-    const http = require('http');
-    const protocol = url.startsWith('https') ? https : http;
-
-    const downloadFile = () => new Promise((resolve, reject) => {
-      const request = protocol.get(url, { timeout: 30000 }, (res) => {
-        // 处理重定向
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return downloadFileAtUrl(res.headers.location, dateDir, safeName).then(resolve).catch(reject);
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`HTTP ${res.statusCode}`));
-        }
-        const stream = fs.createWriteStream(filePath);
-        res.pipe(stream);
-        stream.on('finish', () => {
-          stream.close();
-          resolve(filePath);
-        });
-        stream.on('error', reject);
-      });
-      request.on('error', reject);
-      request.on('timeout', () => { request.destroy(); reject(new Error('下载超时')); });
-    });
-
-    // 递归处理重定向
-    const downloadFileAtUrl = (targetUrl, dir, name) => new Promise((resolve, reject) => {
-      const p = targetUrl.startsWith('https') ? https : http;
-      const req = p.get(targetUrl, { timeout: 30000 }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return downloadFileAtUrl(res.headers.location, dir, name).then(resolve).catch(reject);
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`HTTP ${res.statusCode}`));
-        }
-        const fp = path.join(dir, name);
-        const stream = fs.createWriteStream(fp);
-        res.pipe(stream);
-        stream.on('finish', () => { stream.close(); resolve(fp); });
-        stream.on('error', reject);
-      });
-      req.on('error', reject);
-      req.on('timeout', () => { req.destroy(); reject(new Error('下载超时')); });
-    });
-
-    const savedPath = await downloadFile();
-    console.log(`[Artifacts] Downloaded & saved: ${savedPath}`);
-    return { success: true, path: savedPath, dateFolder, name: safeName };
-  } catch (err) {
-    console.error('[Artifacts] Download error:', err);
-    return { success: false, error: err.message };
-  }
-});
-
-ipcMain.handle('notebook-get-stats', async () => {
-  if (!notebook) return {};
-  return notebook.getStats();
-});
-
-// 自定义分类配置
-ipcMain.handle('notebook-get-categories', async () => {
-  if (!notebook) return { categories: {} };
-  return { categories: notebook.getCustomCategories() };
-});
-
-ipcMain.handle('notebook-save-categories', async (event, categories) => {
-  if (!notebook) return { success: false };
-  notebook.saveCustomCategories(categories);
-  return { success: true };
-});
-
-// 笔记导出为 Markdown
-ipcMain.handle('notebook-export-markdown', async (event, { noteIds, defaultName }) => {
-  try {
-    const { dialog } = require('electron');
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: '导出笔记为 Markdown',
-      defaultPath: defaultName || 'notes.md',
-      filters: [{ name: 'Markdown', extensions: ['md'] }]
-    });
-    if (result.canceled) return { success: false, canceled: true };
-
-    // 收集笔记数据
-    const notes = [];
-    for (const id of noteIds) {
-      const note = notebook.getNoteById(id);
-      if (note) notes.push(note);
-    }
-
-    if (notes.length === 0) return { success: false, error: '未找到笔记' };
-
-    // 生成 Markdown 内容
-    let md = '';
-    if (notes.length === 1) {
-      // 单条笔记
-      const n = notes[0];
-      md = `# ${n.title || '无标题'}\n\n`;
-      md += n.content + '\n\n';
-      md += `---\n`;
-      md += `- 分类：${n.category || '未分类'}\n`;
-      md += `- 创建时间：${new Date(n.createdAt).toLocaleString('zh-CN')}\n`;
-      if (n.tags && n.tags.length) md += `- 标签：${n.tags.join(', ')}\n`;
-    } else {
-      // 多条笔记合并
-      md = `# 笔记合集（${notes.length} 条）\n\n`;
-      md += `> 导出时间：${new Date().toLocaleString('zh-CN')}\n\n`;
-      md += `---\n\n`;
-      notes.forEach((n, i) => {
-        md += `## ${i + 1}. ${n.title || '无标题'}\n\n`;
-        md += n.content + '\n\n';
-        md += `*分类：${n.category || '未分类'} | 创建：${new Date(n.createdAt).toLocaleString('zh-CN')}*\n\n`;
-        if (i < notes.length - 1) md += `---\n\n`;
-      });
-    }
-
-    fs.writeFileSync(result.filePath, md, 'utf-8');
-    return { success: true, filePath: result.filePath, count: notes.length };
-  } catch (e) {
-    console.error('[Notebook] Export error:', e);
-    return { success: false, error: e.message };
-  }
-});
-
-// ========== 知识萃取IPC处理器 ==========
-
-// 知识原子
-ipcMain.handle('knowledge:get-atoms', async (event, filter) => {
-  if (!knowledgeStore) return { atoms: [] };
-  return { atoms: knowledgeStore.getAtoms(filter) };
-});
-
-ipcMain.handle('knowledge:get-atom-by-id', async (event, id) => {
-  if (!knowledgeStore) return { atom: null };
-  return { atom: knowledgeStore.getAtomById(id) };
-});
-
-ipcMain.handle('knowledge:add-atom', async (event, atom) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.addAtom(atom);
-  return { success: !!result, atom: result };
-});
-
-ipcMain.handle('knowledge:delete-atom', async (event, id) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.deleteAtom(id);
-  return { success: !!result };
-});
-
-ipcMain.handle('knowledge:update-atom', async (event, id, updates) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.updateAtom(id, updates);
-  return { success: !!result, atom: result };
-});
-
-// 知识簇
-ipcMain.handle('knowledge:get-clusters', async (event, filter) => {
-  if (!knowledgeStore) return { clusters: [] };
-  return { clusters: knowledgeStore.getClusters(filter) };
-});
-
-ipcMain.handle('knowledge:get-cluster-by-id', async (event, id) => {
-  if (!knowledgeStore) return { cluster: null, atoms: [] };
-  const cluster = knowledgeStore.getClusterById(id);
-  if (!cluster) return { cluster: null, atoms: [] };
-  const atoms = (cluster.atom_ids || []).map(aid => knowledgeStore.getAtomById(aid)).filter(Boolean);
-  return { cluster, atoms };
-});
-
-ipcMain.handle('knowledge:create-cluster', async (event, cluster) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.addCluster(cluster);
-  return { success: !!result, cluster: result };
-});
-
-ipcMain.handle('knowledge:update-cluster', async (event, id, updates) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.updateCluster(id, updates);
-  return { success: !!result, cluster: result };
-});
-
-ipcMain.handle('knowledge:delete-cluster', async (event, id, atomAction) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.deleteCluster(id, atomAction || 'release');
-  return { success: !!result };
-});
-
-ipcMain.handle('knowledge:cluster-atom', async (event, atomId, clusterId) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.clusterAtom(atomId, clusterId);
-  return { success: !!result };
-});
-
-ipcMain.handle('knowledge:auto-cluster', async () => {
-  if (!knowledgeStore) return { started: false, message: '知识库未初始化' };
-
-  // 登录检查：聚类功能需要登录
-  if (!authState.isLoggedIn) {
-    return { started: false, message: '聚类功能需要登录后使用', needLogin: true };
-  }
-
-  // 防止重复启动
-  if (clusteringRunning) {
-    return { started: false, message: '聚类正在进行中，请等待完成或取消' };
-  }
-
-  // 每日调用限制检查
-  if (!canMakeClusteringCall()) {
-    const stats = getClusteringCallStats();
-    return { started: false, message: `今日聚类次数已达上限（${stats.count}/${stats.limit}），明天再试` };
-  }
-
-  // 先合并相似簇和清理空簇
-  const mergeResult = knowledgeStore.mergeSimilarClusters();
-  const cleanupResult = knowledgeStore.cleanupEmptyClusters();
-  // 更新簇状态
-  for (const cluster of knowledgeStore.getClusters()) {
-    if (cluster.status === 'growing' && cluster.atom_ids.length >= 3) {
-      knowledgeStore.updateCluster(cluster.id, { status: 'mature' });
-    }
-  }
-  const unclustered = knowledgeStore.getAtoms({ unclustered: true });
-
-  // 异步执行聚类，IPC 立即返回
-  clusteringRunning = true;
-  autoClusterAtoms().then(result => {
-    clusteringRunning = false;
-    // 推送完成事件（包含最终结果）
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('knowledge:clustering-complete', {
-        ...result,
-        unclusteredBefore: unclustered.length,
-        message: result.message || null
-      });
-    }
-  }).catch(e => {
-    clusteringRunning = false;
-    console.error('[Knowledge] Async clustering error:', e);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('knowledge:clustering-complete', {
-        clustersCreated: 0, atomsAssigned: 0,
-        unclusteredBefore: unclustered.length,
-        message: `聚类出错：${e.message}`
-      });
-    }
-  });
-
-  incrementClusteringCallCount();
-  return { started: true };
-});
-
-// 取消正在进行的聚类
-ipcMain.handle('knowledge:cancel-clustering', async () => {
-  clusteringAborted = true;
-  console.log('[Knowledge] Clustering cancelled by user');
-  return { success: true };
-});
-
-// 获取聚类调用统计
-ipcMain.handle('knowledge:clustering-stats', async () => {
-  return getClusteringCallStats();
-});
-
-// 知识文章
-ipcMain.handle('knowledge:get-articles', async (event, filter) => {
-  if (!knowledgeStore) return { articles: [] };
-  return { articles: knowledgeStore.getArticles(filter) };
-});
-
-ipcMain.handle('knowledge:get-article', async (event, id) => {
-  if (!knowledgeStore) return { article: null };
-  return { article: knowledgeStore.getArticleById(id) };
-});
-
-ipcMain.handle('knowledge:generate-article', async (event, clusterId) => {
-  return await generateArticle(clusterId);
-});
-
-ipcMain.handle('knowledge:update-article', async (event, id, updates) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.updateArticle(id, updates);
-  return { success: !!result, article: result };
-});
-
-ipcMain.handle('knowledge:delete-article', async (event, id) => {
-  if (!knowledgeStore) return { success: false };
-  const result = knowledgeStore.deleteArticle(id);
-  return { success: !!result };
-});
-
-// 统计与领域
-ipcMain.handle('knowledge:get-stats', async () => {
-  if (!knowledgeStore) return {};
-  return knowledgeStore.getStats();
-});
-
-ipcMain.handle('knowledge:get-domains', async () => {
-  if (!knowledgeStore) return { domains: [] };
-  return { domains: knowledgeStore.getDomains() };
-});
-
-// 一键萃取：提取+聚类+合成（异步，通过事件推送结果）
-ipcMain.handle('knowledge:distill-all', async () => {
-  if (!knowledgeStore) return { started: false, message: '知识库未初始化' };
-
-  // 登录检查：聚类功能需要登录
-  if (!authState.isLoggedIn) {
-    return { started: false, message: '聚类功能需要登录后使用', needLogin: true };
-  }
-
-  // 防止重复启动
-  if (clusteringRunning) {
-    return { started: false, message: '聚类正在进行中，请等待完成或取消' };
-  }
-
-  // 每日调用限制检查
-  if (!canMakeClusteringCall()) {
-    const stats = getClusteringCallStats();
-    return { started: false, message: `今日聚类次数已达上限（${stats.count}/${stats.limit}），明天再试` };
-  }
-
-  // 异步执行
-  clusteringRunning = true;
-  (async () => {
-    try {
-      // 先合并相似簇和清理空簇
-      knowledgeStore.mergeSimilarClusters();
-      knowledgeStore.cleanupEmptyClusters();
-      // 更新簇状态（合并后可能有新 mature 簇）
-      for (const cluster of knowledgeStore.getClusters()) {
-        if (cluster.status === 'growing' && cluster.atom_ids.length >= 3) {
-          knowledgeStore.updateCluster(cluster.id, { status: 'mature' });
-        }
-      }
-
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-progress', {
-          currentBatch: 0, totalBatches: 1, atomsAssigned: 0,
-          message: '正在智能聚类...'
-        });
-      }
-
-      const clusterResult = await autoClusterAtoms();
-
-      // 自动合成成熟簇的文章
-      const matureClusters = knowledgeStore.getClusters({ status: 'mature' });
-      const articlesGenerated = [];
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-progress', {
-          currentBatch: 1, totalBatches: 1, atomsAssigned: clusterResult.atomsAssigned || 0,
-          message: `聚类完成，正在生成 ${matureClusters.filter(c => !c.article_id).length} 篇文章...`
-        });
-      }
-
-      for (const cluster of matureClusters) {
-        if (!cluster.article_id) {
-          const result = await generateArticle(cluster.id);
-          if (result.success) articlesGenerated.push(result.article);
-        }
-      }
-
-      const distillResult = {
-        success: true,
-        clustersCreated: clusterResult.clustersCreated,
-        atomsAssigned: clusterResult.atomsAssigned,
-        articlesGenerated: articlesGenerated.length,
-        articles: articlesGenerated,
-        cancelled: clusterResult.cancelled || false,
-        message: clusterResult.message || null
-      };
-
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-complete', distillResult);
-      }
-    } catch (e) {
-      console.error('[Knowledge] Distill-all error:', e);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-complete', {
-          success: false,
-          clustersCreated: 0, atomsAssigned: 0,
-          articlesGenerated: 0, articles: [],
-          message: `萃取出错：${e.message}`
-        });
-      }
-    } finally {
-      clusteringRunning = false;
-    }
-  })();
-
-  incrementClusteringCallCount();
-  return { started: true };
-});
-
-// 从指定笔记提取原子
-ipcMain.handle('knowledge:extract-atoms', async (event, noteId) => {
-  if (!knowledgeStore || !notebook) return { success: false };
-  const note = notebook.getNoteById(noteId);
-  if (!note) return { success: false, error: '笔记不存在' };
-  await extractKnowledgeAtoms(note.content, noteId, note.tags || []);
-  return { success: true };
-});
-
-// ========== 知识图谱 IPC ==========
-
-// 图谱构建/获取
-ipcMain.handle('graph:build', async (event, { forceRefresh } = {}) => {
-  if (!graphDb) return { stats: { nodeCount: 0 }, error: 'GraphDB 未初始化' };
-
-  try {
-    // 非强制刷新时：检查缓存
-    if (!forceRefresh) {
-      const stats = graphDb.getStats();
-      if (stats.nodeCount > 0 && !graphDb.isStale()) {
-        const builtAt = graphDb.getBuiltAt();
-        if (builtAt) {
-          const age = Date.now() - new Date(builtAt).getTime();
-          if (age < 24 * 3600 * 1000) {
-            console.log('[Graph] Using cached graph, age:', Math.floor(age/3600000), 'hours');
-            return { source: 'cache', stats: { ...stats, builtAt } };
-          }
-        }
-      }
-    }
-
-    // 检查每日构建限制
-    const buildLimit = _checkGraphBuildLimit();
-    if (!buildLimit.allowed) {
-      return { stats: graphDb.getStats(), error: buildLimit.reason };
-    }
-
-    console.log('[Graph] Starting graph build, forceRefresh:', forceRefresh);
-
-    // 调用 ADP 构建
-    const summary = _buildGraphSummary();
-    const prompt = _buildGraphPrompt(summary);
-    console.log('[Graph] Summary: atoms=' + summary.atomCount + ' clusters=' + summary.clusterCount + ' domains=' + Object.keys(summary.domains).length);
-
-    // 标记本次构建已发起（即使后续失败也算一次）
-    _recordGraphBuild();
-
-    const graphData = await _callADPForGraph(prompt);
-
-    if (!graphData || !graphData.nodes || graphData.nodes.length === 0) {
-      console.warn('[Graph] ADP returned empty data');
-      return { stats: graphDb.getStats(), error: 'ADP 返回数据为空，请稍后再试' };
-    }
-
-    console.log('[Graph] Writing to DB: nodes=' + graphData.nodes.length + ' edges=' + (graphData.edges?.length || 0));
-
-    // 写入 SQLite
-    graphDb.upsertNodes(graphData.nodes);
-    graphDb.upsertEdges(graphData.edges || []);
-
-    // 保存体检报告
-    if (graphData.health_report) {
-      graphDb.saveHealthReport({
-        report_type: 'full',
-        built_at: new Date().toISOString(),
-        node_count: graphData.nodes.length,
-        edge_count: (graphData.edges || []).length,
-        ...graphData.health_report
-      });
-    }
-
-    // 保存已构建的知识源 ID（用于增量构建）
-    _saveBuiltKnowledgeSnapshot(summary);
-
-    graphDb.clearStale();
-    const stats = graphDb.getStats();
-    console.log('[Graph] Build complete: nodes=' + stats.nodeCount + ' edges=' + stats.edgeCount);
-    return { source: 'adp', stats: { ...stats, builtAt: new Date().toISOString() } };
-  } catch (e) {
-    console.error('[Graph] Build error:', e);
-    return { stats: graphDb.getStats(), error: e.message };
-  }
-});
-
-// 查询构建限制
-ipcMain.handle('graph:build-limit', async () => {
-  const limit = _checkGraphBuildLimit();
-  const today = new Date().toISOString().split('T')[0];
-  const count = parseInt(getSetting('graph_build_count') || '0', 10);
-  const stored = getSetting('graph_build_date');
+/**
+ * 对外（MCP / 网关）暴露的非敏感公开配置。
+ * 铁律：只放主题、语言、dsh 连接信息与功能开关；严禁输出 api_key / token / 密码等凭据。
+ */
+function _getPublicConfig() {
+  let locale = 'zh-CN';
+  try { locale = db.getSettings().locale || 'zh-CN'; } catch (_) {}
+  const boolSetting = (key, def) => {
+    const v = getSetting(key);
+    if (v === undefined || v === null || v === '') return def;
+    return v !== false && v !== 'false';
+  };
+  const dsh = getDSHConfig();
   return {
-    allowed: limit.allowed,
-    reason: limit.reason || '',
-    usedToday: stored === today ? count : 0,
-    dailyLimit: GRAPH_BUILD_DAILY_LIMIT,
+    app: { name: 'Memora Vault', version: app.getVersion() },
+    locale,
+    platform: process.platform,
+    dsh: {
+      provider: dsh.provider,
+      baseUrl: dsh.baseUrl,
+      model: dsh.model,
+      configured: !!dsh.apiKey,
+      searchHarness: dsh.searchHarness,
+      autoUpgrade: boolSetting('dsh_auto_upgrade', true),
+      defaultWorkdir: dsh.defaultWorkdir,
+    },
+    features: {
+      clipboardAutoCapture: boolSetting('clipboard_buffer_enabled', true),
+      clipboardAssociation: boolSetting('clipboard_association_enabled', true),
+      splitPrompt: boolSetting('clipboard_split_prompt_enabled', true),
+      expertAutoProcess: boolSetting('clipboard_expert_auto_process', true),
+      pet: boolSetting('pet.enabled', true),
+    },
   };
-});
-
-// 查询节点
-ipcMain.handle('graph:get-nodes', async (event, filter) => {
-  if (!graphDb) return { nodes: [] };
-  return { nodes: graphDb.getNodes(filter || {}) };
-});
-
-// 查询边
-ipcMain.handle('graph:get-edges', async (event, filter) => {
-  if (!graphDb) return { edges: [] };
-  return { edges: graphDb.getEdges(filter || {}) };
-});
-
-// 全文搜索
-ipcMain.handle('graph:search', async (event, { query, limit }) => {
-  if (!graphDb) return { nodes: [] };
-  return { nodes: graphDb.searchNodes(query, limit || 20) };
-});
-
-// 图遍历
-ipcMain.handle('graph:neighbors', async (event, { nodeId, depth }) => {
-  if (!graphDb) return { nodes: [] };
-  return { nodes: graphDb.getNeighbors(nodeId, depth || 1) };
-});
-
-// 子图
-ipcMain.handle('graph:subgraph', async (event, { nodeId }) => {
-  if (!graphDb) return { nodes: [], edges: [] };
-  return graphDb.getSubgraph(nodeId);
-});
-
-// 缺口详情
-ipcMain.handle('graph:gap-detail', async (event, { gapId }) => {
-  if (!graphDb) return {};
-  const node = graphDb.getNodeById(gapId);
-  if (!node) return {};
-
-  const profile = _loadProfile();
-  const promptText = fs.readFileSync(path.join(__dirname, 'prompts', 'graph_gap.md'), 'utf8')
-    .replace('{{gap_detail}}', JSON.stringify(node))
-    .replace('{{user_role}}', profile.role || '')
-    .replace('{{industries}}', (profile.industries || []).join(','))
-    .replace('{{active_projects}}', (profile.active_projects || []).join(','));
-
-  const result = await _callADPForGraph(promptText);
-  return result || {};
-});
-
-// 冲突解决
-ipcMain.handle('graph:conflict-resolve', async (event, { conflictId, action }) => {
-  if (!graphDb) return { success: false };
-  // 标记相关节点健康状态
-  if (action === 'keep_both') {
-    // 找到冲突边并标记为场景差异
-    const edges = graphDb.getEdges({ type: 'conflicts_with' });
-    // 更新节点健康状态
-    graphDb.updateNode(conflictId, { health: 'healthy', health_detail: { reason: '已确认：场景差异，不冲突' } });
-  } else if (action === 'merge') {
-    graphDb.updateNode(conflictId, { health: 'healthy', health_detail: { reason: '已合并' } });
-  }
-  graphDb.clearStale();
-  return { success: true };
-});
-
-// AI 仲裁冲突
-ipcMain.handle('graph:conflict-arbitrate', async (event, { conflictId }) => {
-  if (!graphDb) return {};
-  const node = graphDb.getNodeById(conflictId);
-  if (!node) return {};
-
-  const promptText = fs.readFileSync(path.join(__dirname, 'prompts', 'graph_conflict.md'), 'utf8')
-    .replace('{{conflict_detail}}', JSON.stringify(node.health_detail || node));
-
-  const result = await _callADPForGraph(promptText);
-  return { resolution: result };
-});
-
-// 体检报告
-ipcMain.handle('graph:health-report', async () => {
-  if (!graphDb) return { report: null };
-  const report = graphDb.getLatestHealthReport();
-  return { report };
-});
-
-// 过时知识复审
-ipcMain.handle('graph:outdated-review', async (event, { nodeId, action }) => {
-  if (!graphDb) return { success: false };
-  if (action === 'ignore') {
-    graphDb.updateNode(nodeId, { health: 'healthy', health_detail: { reason: '用户确认仍然有效' } });
-  } else if (action === 'review') {
-    graphDb.updateNode(nodeId, { health: 'healthy', health_detail: { reason: '已复审' } });
-  }
-  graphDb.clearStale();
-  return { success: true };
-});
-
-// 图谱统计
-ipcMain.handle('graph:stats', async () => {
-  if (!graphDb) return { nodeCount: 0, edgeCount: 0 };
-  const stats = graphDb.getStats();
-  const builtAt = graphDb.getBuiltAt();
-  return { ...stats, builtAt };
-});
-
-// ========== 图谱辅助函数 ==========
-
-function _buildGraphSummary() {
-  const summary = {
-    domains: {},
-    clusters: [],
-    topEntities: [],
-    personSummary: [],
-    questionList: [],
-    outdatedAtoms: [],
-    profileProjects: [],
-    atomCount: knowledgeStore.atoms.length,
-    memoryCount: memoryStore?.memories?.length || 0,
-    clusterCount: knowledgeStore.clusters.length
-  };
-
-  // 领域分布
-  knowledgeStore.atoms.forEach(a => {
-    const d = a.domain || '未分类';
-    if (!summary.domains[d]) summary.domains[d] = { atomCount: 0, clusterCount: 0, atomTypes: {} };
-    summary.domains[d].atomCount++;
-    summary.domains[d].atomTypes[a.type] = (summary.domains[d].atomTypes[a.type] || 0) + 1;
-  });
-  knowledgeStore.clusters.forEach(c => {
-    const d = c.domain || '未分类';
-    if (!summary.domains[d]) summary.domains[d] = { atomCount: 0, clusterCount: 0, atomTypes: {} };
-    summary.domains[d].clusterCount++;
-  });
-
-  // 知识簇摘要
-  summary.clusters = knowledgeStore.clusters.map(c => ({
-    id: c.id, name: c.name, domain: c.domain,
-    atomCount: c.atom_ids?.length || 0,
-    status: c.status, keywords: c.keywords,
-    daysSinceUpdate: Math.floor((Date.now() - new Date(c.updated_at).getTime()) / 86400000)
-  }));
-
-  // 高频实体
-  if (memoryStore?.entityGraph) {
-    summary.topEntities = Object.entries(memoryStore.entityGraph)
-      .sort((a, b) => b[1].count - a[1].count)
-      .slice(0, 50)
-      .map(([name, info]) => ({ name, type: info.type, count: info.count, related: (info.related || []).slice(0, 5) }));
-    summary.personSummary = Object.entries(memoryStore.entityGraph)
-      .filter(([_, info]) => info.type === 'person' || info.count >= 3)
-      .slice(0, 30)
-      .map(([name, info]) => ({ name, count: info.count, related: (info.related || []).slice(0, 5) }));
-  }
-
-  // 问题
-  summary.questionList = knowledgeStore.atoms
-    .filter(a => a.type === 'question' || a.type === 'problem')
-    .map(a => ({ id: a.id, content: a.content.substring(0, 100), domain: a.domain }));
-
-  // 过时检测
-  const ninetyDaysAgo = Date.now() - 90 * 86400000;
-  summary.outdatedAtoms = knowledgeStore.atoms
-    .filter(a => new Date(a.updated_at).getTime() < ninetyDaysAgo)
-    .map(a => ({ id: a.id, content: a.content.substring(0, 80), domain: a.domain, daysSince: Math.floor((Date.now() - new Date(a.updated_at).getTime()) / 86400000) }));
-
-  // 画像
-  const profile = _loadProfile();
-  summary.profileProjects = (profile.active_projects || []).map(p => typeof p === 'string' ? p : p.name);
-
-  return summary;
-}
-
-function _buildGraphPrompt(summary) {
-  const template = fs.readFileSync(path.join(__dirname, 'prompts', 'graph_build.md'), 'utf8');
-  return template.replace('{{summary_json}}', JSON.stringify(summary, null, 2));
-}
-
-// ========== 图谱构建限制 & 增量构建 ==========
-
-const GRAPH_BUILD_DAILY_LIMIT = 1; // 每天最多全量构建 1 次
-
-function _checkGraphBuildLimit() {
-  const today = new Date().toISOString().split('T')[0];
-  const stored = getSetting('graph_build_date');
-  const count = parseInt(getSetting('graph_build_count') || '0', 10);
-
-  if (stored === today && count >= GRAPH_BUILD_DAILY_LIMIT) {
-    return { allowed: false, reason: `今日全量构建已使用 ${count}/${GRAPH_BUILD_DAILY_LIMIT} 次，明天再来吧` };
-  }
-  return { allowed: true };
-}
-
-function _recordGraphBuild() {
-  const today = new Date().toISOString().split('T')[0];
-  const stored = getSetting('graph_build_date');
-  let count = parseInt(getSetting('graph_build_count') || '0', 10);
-
-  if (stored !== today) {
-    count = 1;
-  } else {
-    count++;
-  }
-
-  setSetting('graph_build_date', today);
-  setSetting('graph_build_count', String(count));
-  console.log('[Graph] Build recorded: date=' + today + ' count=' + count);
-}
-
-function _saveBuiltKnowledgeSnapshot(summary) {
-  // 记录本次构建涉及的知识 ID，用于后续增量构建
-  const snapshot = {
-    built_at: new Date().toISOString(),
-    atom_ids: (knowledgeStore?.atoms || []).map(a => a.id),
-    cluster_ids: (knowledgeStore?.clusters || []).map(c => c.id),
-    atom_count: summary.atomCount,
-    cluster_count: summary.clusterCount,
-    domain_count: Object.keys(summary.domains).length,
-  };
-  setSetting('graph_build_snapshot', JSON.stringify(snapshot));
-}
-
-function _getBuiltKnowledgeSnapshot() {
-  try {
-    const raw = getSetting('graph_build_snapshot');
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function _loadProfile() {
-  try {
-    const profilePath = path.join(app.getPath('userData'), 'profile.json');
-    if (fs.existsSync(profilePath)) {
-      return JSON.parse(fs.readFileSync(profilePath, 'utf8'));
-    }
-  } catch (e) {}
-  return {};
-}
-
-async function _callADPForGraph(prompt) {
-  // v2.3: LLM 模式下改用 LLM 调用
-  if (getGlobalAIMode() === 'llm') {
-    return await _callLLMForGraph(prompt);
-  }
-
-  // 获取图谱专用 ADP 配置（graphAppKey）
-  let graphAppKey, url;
-  if (authState.isLoggedIn && remoteConfig?.adp && !authState.forceLocalConfig) {
-    graphAppKey = remoteConfig.adp.graph_app_key || '';
-    url = remoteConfig.adp.url || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  } else {
-    graphAppKey = getSetting('adp_graph_app_key') || '';
-    url = getSetting('adp_url') || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  }
-  // 回退到 knowledge key
-  if (!graphAppKey || graphAppKey.trim() === '') {
-    graphAppKey = DEFAULT_ADP_KNOWLEDGE_APP_KEY;
-  }
-
-  if (!graphAppKey) {
-    throw new Error('ADP Graph AppKey 未配置');
-  }
-
-  const _startTime = Date.now();
-
-  try {
-    console.log('[Graph] Calling ADP V2 for graph build, prompt length:', prompt.length,
-      '| graphAppKey:', graphAppKey.substring(0, 10) + '...',
-      '| url:', url);
-
-    const convId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-    const requestId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-
-    const requestBody = {
-      RequestId: requestId,
-      ConversationId: convId,
-      AppKey: graphAppKey.trim(),
-      VisitorId: getDeviceFingerprint(),
-      Contents: [{ Type: 'text', Text: prompt }],
-      Incremental: true,
-      Stream: 'enable',
-      StreamingThrottle: 5
-    };
-
-    const httpUrl = normalizeADPUrl(url).replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
-
-    const response = await fetch(httpUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-    });
-
-    console.log('[Graph] ADP response status:', response.status, response.ok);
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      console.error('[Graph] ADP error response:', errText.substring(0, 300));
-      throw new Error(`ADP 调用失败 (${response.status})`);
-    }
-
-    // 解析 SSE 流，收集完整文本
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let fullText = '';
-    let currentEvent = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (line.startsWith('event:')) {
-          currentEvent = line.substring(6).trim();
-          continue;
-        }
-
-        if (line.startsWith('data:')) {
-          const data = line.substring(5).trim();
-          if (data === '[DONE]') break;
-          try {
-            const parsed = JSON.parse(data);
-            const eventName = currentEvent || parsed.event || '';
-
-            let deltaText = '';
-            if (eventName === 'text.delta') {
-              deltaText = parsed.Text || parsed.payload?.content?.[0]?.text || parsed.payload?.content?.text || parsed.content?.text || parsed.payload?.text || '';
-            } else if (eventName === 'message.added' || eventName === 'content.added') {
-              deltaText = parsed.Content?.[0]?.Text || parsed.Text || parsed.payload?.content?.[0]?.text || parsed.payload?.content?.text || parsed.content?.text || '';
-            } else if (eventName === 'message.done') {
-              const doneText = parsed.Message?.Content?.[0]?.Text || parsed.Text || '';
-              if (doneText && !fullText) {
-                fullText = doneText;
-              }
-              break;
-            } else if (eventName === 'response.completed') {
-              break;
-            } else if (eventName === 'error' || parsed.error) {
-              console.error('[Graph] ADP SSE error:', parsed.error || parsed);
-              throw new Error(`ADP 返回错误: ${parsed.error?.message || JSON.stringify(parsed.error || parsed)}`);
-            }
-
-            if (deltaText) {
-              fullText += deltaText;
-            }
-          } catch (e) {
-            if (e.message.startsWith('ADP 返回错误')) throw e;
-            // 非 JSON 数据，跳过
-          }
-        }
-
-        if (line.trim() === '') {
-          currentEvent = '';
-        }
-      }
-    }
-
-    console.log('[Graph] ADP fullText length:', fullText.length, 'preview:', fullText.substring(0, 100));
-
-    if (!fullText) throw new Error('ADP 返回内容为空');
-
-    // 从 fullText 中提取 JSON
-    const jsonMatch = fullText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('ADP 返回格式异常，无 JSON');
-
-    const graphData = JSON.parse(jsonMatch[0]);
-    console.log('[Graph] Parsed graph data: nodes=', graphData.nodes?.length, 'edges=', graphData.edges?.length);
-
-    // 兼容：source/target → source_id/target_id
-    if (graphData.edges) {
-      graphData.edges = graphData.edges.map(e => ({
-        ...e,
-        source_id: e.source_id || e.source,
-        target_id: e.target_id || e.target,
-      }));
-    }
-
-    // 兼容：health 值映射（needs_attention → unhealthy）
-    if (graphData.nodes) {
-      graphData.nodes = graphData.nodes.map(n => ({
-        ...n,
-        health: n.health === 'needs_attention' ? 'unhealthy' : (n.health || 'healthy'),
-      }));
-    }
-
-    // 异步记录审计日志
-    if (auditLogger) {
-      try {
-        auditLogger.record({
-          id: `graph_${Date.now()}`,
-          module: 'graph_build',
-          model: 'adp_v2',
-          baseUrl: httpUrl,
-          adpAppKey: graphAppKey,
-          input: { userPromptLen: prompt.length },
-          output: { status: response.status, contentLen: fullText.length, finishReason: 'completed' },
-          tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-          latencyMs: Date.now() - _startTime,
-          error: null,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (_) {}
-    }
-
-    return graphData;
-  } catch (e) {
-    console.error('[Graph] ADP call error:', e);
-    return {
-      nodes: [], edges: [],
-      health_report: { summary: {}, gaps: [], outdated: [], conflicts: [], duplicates: [], orphans: [] },
-      overview: { totalNodes: 0, totalEdges: 0, densityDistribution: {}, healthDistribution: {}, topDomains: [], weakestAreas: [], knowledgeScore: 0 }
-    };
-  }
-}
-
-// LLM 模式下的图谱构建（替代 _callADPForGraph）
-async function _callLLMForGraph(prompt) {
-  const startTime = Date.now();
-  try {
-    console.log('[Graph] Calling LLM for graph build (LLM mode), prompt length:', prompt.length);
-    const { response } = await callAI({
-      module: 'graph_build',
-      category: 'lowvol',
-      messages: [{ role: 'user', content: prompt }],
-      fetchOptions: { temperature: 0.3, max_tokens: 8000 },
-    });
-
-    if (!response || !response.ok) {
-      throw new Error('LLM 调用失败');
-    }
-
-    let fullText = '';
-    // callAI 在 agent 模式下返回 fakeResponse，有 fullContent 属性
-    if (response._fullContent) {
-      fullText = response._fullContent;
-    } else {
-      const data = await response.json();
-      fullText = data.choices?.[0]?.message?.content || '';
-    }
-
-    if (!fullText) throw new Error('LLM 返回内容为空');
-
-    const jsonMatch = fullText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('LLM 返回格式异常，无 JSON');
-
-    const graphData = JSON.parse(jsonMatch[0]);
-    // 兼容处理（同 _callADPForGraph）
-    if (graphData.edges) {
-      graphData.edges = graphData.edges.map(e => ({
-        ...e,
-        source_id: e.source_id || e.source,
-        target_id: e.target_id || e.target,
-      }));
-    }
-    if (graphData.nodes) {
-      graphData.nodes = graphData.nodes.map(n => ({
-        ...n,
-        health: n.health === 'needs_attention' ? 'unhealthy' : (n.health || 'healthy'),
-      }));
-    }
-
-    if (auditLogger) {
-      try {
-        auditLogger.record({
-          id: `graph_${Date.now()}`,
-          module: 'graph_build_llm',
-          model: getAPIConfig().model,
-          baseUrl: getAPIConfig().baseUrl,
-          input: { userPromptLen: prompt.length },
-          output: { status: 200, contentLen: fullText.length, finishReason: 'completed' },
-          tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-          latencyMs: Date.now() - startTime,
-          error: null,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (_) {}
-    }
-
-    return graphData;
-  } catch (e) {
-    console.error('[Graph] LLM call error:', e);
-    return {
-      nodes: [], edges: [],
-      health_report: { summary: {}, gaps: [], outdated: [], conflicts: [], duplicates: [], orphans: [] },
-      overview: { totalNodes: 0, totalEdges: 0, densityDistribution: {}, healthDistribution: {}, topDomains: [], weakestAreas: [], knowledgeScore: 0 }
-    };
-  }
 }
 
 ipcMain.handle('get-memory-prompt', async () => {
@@ -13695,6 +10715,223 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
   console.log('[App] Starting 忆境 Memora...');
 
+
+  // 启动清扫：回收崩溃/被杀残留的保险箱临时明文会话
+  try {
+    const sweep = cleanupStaleSessions();
+    if (sweep.removed) console.log('[Vault] stale temp sessions removed:', sweep.removed);
+  } catch (e) { /* non-fatal */ }
+
+  // 注册保险库 IPC（vault:*）
+  try { vaultIPC.register(); } catch (e) { console.error('[Vault] IPC register error:', e); }
+
+  // 注册系统壳能力 IPC（system:*）
+  try { systemIpc.register(); } catch (e) { console.error('[System] IPC register error:', e); }
+
+  // 注册 Agent 产物系统 IPC（artifacts:*）
+  try {
+    artifactsIpc.register({
+      getSetting,
+      setSetting,
+      getMainWindow: () => mainWindow
+    });
+  } catch (e) { console.error('[Artifacts] IPC register error:', e); }
+
+  // 注册关系人脉图谱 IPC（relationship:*）
+  try {
+    relationshipIpc.register({
+      callAI,
+      incrementAICallCount,
+      loadProfile,
+      getAuthState: () => authState
+    });
+  } catch (e) { console.error('[Relationship] IPC register error:', e); }
+
+  // 注册 v2.3 洞察模块 IPC（insight:*；须先于 multimodal 注册，后者复用其共享 helper）
+  try {
+    insightIpc.register({
+      getSetting,
+      normalizeADPUrl,
+      getGlobalAIMode,
+      callAI,
+      getAuthState: () => authState,
+      getRemoteConfig: () => remoteConfig,
+      getAuditLogger: () => auditLogger
+    });
+  } catch (e) { console.error('[Insight] IPC register error:', e); }
+
+  // 注册 v2.3 多模态知识库 IPC（multimodal:*）
+  try {
+    multimodalIpc.register({
+      getAuthState: () => authState,
+      getKnowledgeStore: () => knowledgeStore,
+      getMemoryStore: () => memoryStore
+    });
+  } catch (e) { console.error('[Multimodal] IPC register error:', e); }
+
+  // 注册语音 ASR 实时识别 IPC（asr:*）
+  try {
+    asrIpc.register({
+      getSetting,
+      setSetting,
+      petThinking
+    });
+  } catch (e) { console.error('[ASR] IPC register error:', e); }
+
+  // 注册 ASR 逐句时间戳旁车存储 IPC（audio-segments:*）
+  try {
+    audioSegmentsIpc.register();
+  } catch (e) { console.error('[AudioSegments] IPC register error:', e); }
+
+  // 注册 DSH 只读状态 IPC（知识跟随排队判断）
+  try {
+    dshStatusIpc.register({
+      getTurnService: ensureDshTurn,
+      getSearchUsage: getDshSearchUsage
+    });
+  } catch (e) { console.error('[DshStatus] IPC register error:', e); }
+
+  // 注册录音摘要总结 IPC（recsummary:*）
+  try {
+    recsummaryIpc.register({
+      getSetting,
+      setSetting,
+      canMakeAICall,
+      incrementAICallCount,
+      callAI,
+      extractJson: _extractJson
+    });
+  } catch (e) { console.error('[RecSummary] IPC register error:', e); }
+
+  // 注册语音工作台 IPC（audio:waveform / audio:export / audio:clip / audio:analyze / audio:translate）
+  try {
+    audioStudioIpc.register({
+      canMakeAICall,
+      incrementAICallCount,
+      callAI,
+      extractJson: _extractJson,
+      getNotebook: () => notebook
+    });
+  } catch (e) { console.error('[AudioStudio] IPC register error:', e); }
+
+  // 注册记事本 IPC（notebook*；notebook/vectorQueue/feedbackLogger 均在下方延迟初始化，经 getter 取实时实例）
+  try {
+    notebookIpc.register({
+      getNotebook: () => notebook,
+      getVectorQueue: () => vectorQueue,
+      petHappy,
+      getFeedbackLogger: () => feedbackLogger,
+      getAuthState: () => authState,
+      isServerImagePath: syncIpc.isServerImagePath,
+      serverPathToLocalFilename: syncIpc.serverPathToLocalFilename,
+      getAuthServer,
+      syncApiRequest: syncIpc.syncApiRequest,
+      deleteNoteImage: syncIpc.deleteNoteImage,
+      getMainWindow: () => mainWindow
+    });
+  } catch (e) { console.error('[Notebook] IPC register error:', e); }
+
+  // 注册 Prompt 文件管理/变量预览/优化器 IPC（prompt:* + optimizer:*）
+  try {
+    promptIpc.register({
+      getPromptDir: () => PROMPT_DIR,
+      loadProfile,
+      getAPIConfig,
+      getScriptPath
+    });
+  } catch (e) { console.error('[Prompt] IPC register error:', e); }
+
+  // 注册专家系统/专家团群聊 IPC（experts:* + expert-groups:* + expert-chat:*）
+  try {
+    expertsIpc.register({
+      getSetting,
+      normalizeADPUrl,
+      callAI,
+      getAuthServer,
+      uploadFileToADPCOS,
+      getMainWindow: () => mainWindow,
+      getAuthState: () => authState,
+      getRemoteConfig: () => remoteConfig
+    });
+  } catch (e) { console.error('[Experts] IPC register error:', e); }
+
+  // 注册 SkillHub 市场 IPC（skillhub:*；无外部依赖，先注册以提供 execAsync 给 skill 域）
+  try {
+    skillhubIpc.register();
+  } catch (e) { console.error('[SkillHub] IPC register error:', e); }
+
+  // 注册 Skill 管理 IPC（skill:*；getCCConfig 属 cc 域，execAsync 由 skillhub 域导出）
+  try {
+    skillIpc.register({
+      getCCConfig,
+      execAsync: skillhubIpc.execAsync
+    });
+  } catch (e) { console.error('[Skill] IPC register error:', e); }
+
+  // 注册向量数据库 IPC（vector:*；所有依赖为运行态单例 getter，在 init 后取值）
+  try {
+    vectorIpc.register({
+      getVectorIndex: () => vectorIndex,
+      getUnifiedContextLayer: () => unifiedContextLayer,
+      getVectorQueue: () => vectorQueue,
+      getNotebook: () => notebook,
+      getMemoryStore: () => memoryStore,
+      getDb: () => db,
+      getEmbeddingService: () => embeddingService
+    });
+  } catch (e) { console.error('[Vector] IPC register error:', e); }
+
+  // 注册知识萃取 IPC（knowledge:*；服务函数与聚类运行态收敛模块内，store 经 getter 取延迟实例）
+  try {
+    knowledgeIpc.register({
+      getSetting,
+      setSetting,
+      callAI,
+      getGlobalAIMode,
+      getDeviceFingerprint,
+      normalizeADPUrl,
+      getAuthState: () => authState,
+      getRemoteConfig: () => remoteConfig,
+      getAuditLogger: () => auditLogger,
+      getKnowledgeStore: () => knowledgeStore,
+      getNotebook: () => notebook,
+      getMainWindow: () => mainWindow,
+      getPromptDir: () => PROMPT_DIR
+    });
+  } catch (e) { console.error('[Knowledge] IPC register error:', e); }
+
+  // 注册知识图谱 / GraphRAG IPC（graph:*；graphDb/knowledgeStore/memoryStore 均为延迟单例 getter）
+  try {
+    graphIpc.register({
+      callAI,
+      getAPIConfig,
+      getADPConfigInternal,
+      getGlobalAIMode,
+      getDeviceFingerprint,
+      normalizeADPUrl,
+      getSetting,
+      setSetting,
+      getAuthState: () => authState,
+      getRemoteConfig: () => remoteConfig,
+      getAuditLogger: () => auditLogger,
+      getGraphDb: () => graphDb,
+      getKnowledgeStore: () => knowledgeStore,
+      getMemoryStore: () => memoryStore
+    });
+  } catch (e) { console.error('[Graph] IPC register error:', e); }
+
+  // 注册云端同步 IPC（sync:*；notebook/db/memoryStore 均为延迟单例 getter；authState 经 Proxy 桥）
+  try {
+    syncIpc.register({
+      getAuthState: () => authState,
+      getAuthServer,
+      getDeviceFingerprint,
+      getNotebook: () => notebook,
+      getDb: () => db,
+      getMemoryStore: () => memoryStore
+    });
+  } catch (e) { console.error('[Sync] IPC register error:', e); }
+
   // 设置麦克风/摄像头权限处理器（getUserMedia 需要）
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     if (permission === 'media') {
@@ -13706,7 +10943,7 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler(() => true);
 
   // 设置应用名（影响 macOS 系统通知显示的标题归属）
-  app.setName('忆境 Memora');
+  app.setName('Memora Vault');
   // Windows 通知需要 AppUserModelId
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.memora.app');
@@ -13716,6 +10953,11 @@ app.whenReady().then(() => {
   // 加载持久化设置（auth_token, custom_server_urls 等）
   loadSettings();
   console.log('[Settings] Loaded from disk');
+  // 首次运行：把打包预置的 ASR / LLM 配置补入（开箱即可语音与 AI，无需手动填 Key）
+  applyBundledSeedSettings();
+
+  // dsh 运行时：注入用户目录 overlay（一键升级安装树，优先于内置副本），并实例化 web server
+  try { initDshWebServer(); } catch (e) { console.error('[DSH-WEB] init error:', e.message); }
   
   // 初始化数据库层（同步）
   db = new Database(app.getPath('userData'));
@@ -13748,6 +10990,23 @@ app.whenReady().then(() => {
   notebook = new Notebook();
   console.log('[Notebook] Notebook initialized');
 
+  // 注册记事本扩展 IPC（附件 + 文件夹）
+  try { notebookExtrasIPC.register({ getNotebook: () => notebook }); } catch (e) { console.error('[Notebook] extras IPC register error:', e); }
+
+  // 注册文档库（普通文档库）IPC
+  try { doclibIPC.register({ getNotebook: () => notebook, callAI }); } catch (e) { console.error('[Doclib] IPC register error:', e); }
+
+  // 豆包 CLI 任务归档 → 文档库索引（监听 MCP 子进程写入的队列）
+  try {
+    doubaoCliArchive.start({
+      getStore: () => doclibIPC.getStoreInstance(),
+      log: console,
+    });
+  } catch (e) { console.warn('[DoubaoCLI] archive watcher start error:', e.message); }
+
+  // 定时扫描调度器（每日多时段；变更走系统通知）
+  try { doclibScheduler.start(); } catch (e) { console.error('[Doclib] scheduler start error:', e); }
+
   // 启动时修复被错误设为服务端路径的 imagePath（上传成功后本地笔记 imagePath 不应改为服务端路径）
   _fixCorruptedImagePaths();
 
@@ -13756,12 +11015,75 @@ app.whenReady().then(() => {
   knowledgeStore = new KnowledgeStore();
   console.log('[KnowledgeStore] Knowledge distillation store initialized');
 
+  // v3.6: 对话配置服务（注册表 + 适配器 + 审计）——网关 / MCP / 界面共用同一条写入口
+  let configService = null;
+  try {
+    const configRegistry = require('./main-process/config/registry');
+    const { createAdapters } = require('./main-process/config/adapters');
+    const { createConfigAudit } = require('./main-process/config/audit');
+    const { createConfigService } = require('./main-process/config/service');
+    const { registerConfigIPC } = require('./main-process/config/ipc');
+    const configAdapters = createAdapters({
+      getSetting,
+      setSetting,
+      updatePetSetting: (key, value) => {
+        if (!petManager) throw new Error('桌面宠物未启动，无法修改该设置');
+        petManager.updateSetting(key, value);
+      },
+      updateClipboard: applyClipboardConfig,
+    });
+    configService = createConfigService({
+      registry: configRegistry,
+      adapters: configAdapters,
+      audit: createConfigAudit(app.getPath('userData')),
+      broadcast: (payload) => {
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('config:changed', payload);
+        } catch (_) {}
+      },
+      reloadDsh: () => dshConfigSync.applyConfigChange(),
+    });
+    registerConfigIPC({ ipcMain, getService: () => configService });
+  } catch (e) {
+    console.error('[Config] service init failed:', e.message);
+  }
+
   // v4.0: 启动本地业务网关（CLI / MCP / 豆包等外部接入的唯一数据通道）
   const { startGateway } = require('./src/gateway/server');
   startGateway({
     db, notebook, memoryStore, knowledgeStore,
     userDataPath: app.getPath('userData'),
-    getMainWindow: () => mainWindow
+    getMainWindow: () => mainWindow,
+    getProfile: () => { try { return loadProfile(); } catch (e) { return {}; } },
+    getDoclib: () => {
+      try { return doclibIPC.getStoreInstance(); }
+      catch (e) { console.warn('[Gateway] doclib unavailable:', e.message); return null; }
+    },
+    getPublicConfig: () => _getPublicConfig(),
+    configService,
+  });
+
+  // dsh 自动升级巡检（启动延迟首检 + 每 12 小时巡检；开关缺省视为开启）
+  try { initDshAutoUpgradeScheduler(); } catch (e) { console.warn('[DSH-UPGRADE] scheduler init failed:', e.message); }
+
+  // v4.0: 向「关于」面板提供本地网关地址 / Token / MCP·CLI 入口（本地可访问 URL）
+  const { getGatewayInfo } = require('./src/gateway/server');
+  ipcMain.handle('gateway:info', () => {
+    const info = getGatewayInfo() || {};
+    const host = '127.0.0.1';
+    const port = info.port || 3747;
+    const appRoot = __dirname;
+    return {
+      host,
+      port,
+      url: `http://${host}:${port}`,
+      token: info.token || '',
+      execPath: process.execPath,
+      // 打包后优先 app.asar.unpacked 实体路径：外部/独立 Node 无法读取 app.asar 内部
+      mcpEntry: getMemoraMcpEntry(),
+      cliEntry: path.join(appRoot, 'bin', 'memora.js'),
+      appVersion: app.getVersion(),
+    };
   });
 
   // 初始化知识图谱数据库
@@ -13799,7 +11121,7 @@ app.whenReady().then(() => {
         memoryActivation = new MemoryActivationService(memoryStore, vectorIndex);
         console.log('[Vector] Vector database services initialized');
         // 启动时一致性检查
-        _checkVectorConsistency();
+        vectorIpc.checkVectorConsistency();
       } else {
         console.warn('[Vector] Vector database init failed, vector search disabled');
       }
@@ -13818,9 +11140,251 @@ app.whenReady().then(() => {
   console.log('[App] Tray created');
   initClipboardWatcher();
   console.log('[App] Clipboard watcher started');
-  
+
+  // 一次性迁移：旧版右键「退出小忆」/ 托盘隐藏会把 pet.enabled 持久化为 false，
+  // 新版语义为「启动默认自启，仅设置开关可持久关闭」。迁移一次后即尊重用户在新版的选择。
+  try {
+    if (!getSetting('pet.enabled_migrated_v1')) {
+      const curPetEnabled = getSetting('pet.enabled');
+      if (curPetEnabled === false || curPetEnabled === 'false') {
+        setSetting('pet.enabled', true);
+        console.log('[Pet] Migrated legacy pet.enabled=false → true (session-hide semantics)');
+      }
+      setSetting('pet.enabled_migrated_v1', true);
+    }
+  } catch (e) {
+    console.warn('[Pet] enabled migration failed:', e.message);
+  }
+
+  // 桌面宠物：独立模块，pet.enabled !== false 时启动；异常不影响主程序
+  try {
+    petPower = createPetPower({
+      getSetting,
+      setSetting,
+      bubble: (text) => { try { petManager && petManager.bus.notify('power', text); } catch (_) {} },
+    });
+    petManager = initPet({
+      getSetting,
+      setSetting,
+      getMainWindow: () => mainWindow,
+      ensureMainWindow: () => {
+        if (!mainWindow) {
+          createWindow();
+        } else {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        return mainWindow;
+      },
+      getPower: () => petPower,
+      onConfigChange: () => refreshTrayPetItem(),
+      onVisibilityChange: () => refreshTrayPetItem(),
+      // 快捷操作：入口统一延迟到装配完成后取用（面板未就绪时返回空）
+      openPanel: (tab) => (agentPanelWindow ? agentPanelWindow.open(tab) : { ok: false }),
+      closeFolderWindows: () => (agentCloseFolders ? agentCloseFolders() : null),
+    });
+    console.log('[Pet] Desktop pet initialized');
+  } catch (e) {
+    console.error('[Pet] Init error:', e);
+  }
+
+  // 桌宠右键「整理今日网址 → 记事本」：注入记事本与渲染层新增笔记通知
+  try {
+    initUrlDigest({
+      getNotebook: () => notebook,
+      notifyPet: (text) => petNotify('url-digest', text),
+      notifyNoteAdded: (note) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('new-note-added', {
+            source: 'url-digest',
+            title: note.title,
+            noteId: note.id,
+          });
+        }
+      },
+    });
+    console.log('[UrlDigest] Ready');
+  } catch (e) {
+    console.warn('[UrlDigest] Init error:', e.message);
+  }
+
+  // 桌宠 × 豆包工作：CDP 只读采样 → 任务完成提醒 + 当天笔记 upsert（业务全部在 main-process/doubao/*）
+  try {
+    doubaoPet = initDoubaoPet({
+      getSetting,
+      setSetting,
+      getBus: () => (petManager ? petManager.bus : null),
+      sendChip: (payload) => {
+        try { if (petManager) petManager.send('pet:task-chip', payload); } catch (_) {}
+      },
+      getNotebook: () => notebook,
+      notifyRefresh: (payload) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        // 任务完成即自动写入/更新当天笔记（无需手动）；这里复用已有的 new-note-added 通道：
+        // 记事本视图激活时立即刷新列表，否则累加角标提示有新内容。
+        mainWindow.webContents.send('notes:refresh', payload);
+        mainWindow.webContents.send('new-note-added', {
+          source: 'doubao',
+          title: payload && payload.title,
+          noteId: payload && payload.noteId,
+        });
+      },
+      getMainWindow: () => mainWindow,
+    });
+    registerDoubaoIPC({ getService: () => doubaoPet });
+    console.log('[DoubaoPet] Ready');
+
+    // 启动后自动尝试连接豆包工作：仅当客户端已在运行且调试端口不可用时触发，
+    // 需要重启客户端会先弹确认框（用户确认后才重启）。
+    const autoConnect = setTimeout(() => {
+      try {
+        const s = doubaoPet && doubaoPet.getStatus();
+        if (!s || !s.installed || !s.running || s.connected) return;
+        doubaoPet.requestConnect().catch(() => {});
+      } catch (_) {}
+    }, 8000);
+    if (autoConnect.unref) autoConnect.unref();
+  } catch (e) {
+    console.warn('[DoubaoPet] Init error:', e.message);
+  }
+
+  // 桌宠 × Trae 任务：只读 rollout 增量采样 → 完成气泡提醒（业务在 main-process/trae/*）
+  try {
+    traePet.init({
+      getSetting,
+      setSetting,
+      getBus: () => (petManager ? petManager.bus : null),
+    });
+    console.log('[TraePet] Ready');
+  } catch (e) {
+    console.warn('[TraePet] Init error:', e.message);
+  }
+
+  // ─── 小忆能力扩展装配（P1 面板 / P2 待办执行 / P3 文件检索）───
+  // 仅装配与依赖注入；业务全部在 main-process/pet-agent/* 与 dsh/turn-service.js
+  try {
+    agentPanelWindow = createPetPanelWindow({
+      getSetting,
+      setSetting,
+      getMainWindow: () => mainWindow,
+      getPetAnchor: () => {
+        try {
+          const w = petManager && petManager.win;
+          if (w && !w.isDestroyed()) return w.getBounds();
+        } catch (_) {}
+        return null;
+      },
+    });
+
+    const agentQueue = createSessionQueue();
+    const agentChatStore = createChatStore({
+      filePath: path.join(app.getPath('userData'), 'pet-agent', 'chat-sessions.json'),
+      log: console,
+    });
+    const taskIntent = createTaskIntent({ getSetting, classifyLLM: classifyTaskIntentLLM, log: console });
+    const dshSessionIndex = createDshSessionIndex({
+      getDshHome: () => path.join(app.getPath('userData'), 'dsh-home'),
+      log: console,
+    });
+
+    const pushAgentChanged = (taskId, agent) => {
+      const payload = { taskId, agent: agent || null };
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent:task:changed', payload);
+      } catch (_) {}
+      try { agentPanelWindow.send('agent:task:changed', payload); } catch (_) {}
+    };
+
+    const taskRunner = createTaskRunner({
+      getDb: () => db,
+      getSetting,
+      queue: agentQueue,
+      getTurnService: ensureDshTurn,
+      onAgentChange: pushAgentChanged,
+      emit: (ev) => { try { agentPanelWindow.send('agent:chat:stream', ev); } catch (_) {} },
+      onState: mapPetTurnState,
+      notify: (text) => petNotify('task-agent', text),
+      log: console,
+    });
+
+    const fileSearch = createFileSearch({
+      getSetting,
+      getAuthorizedRoots: () => {
+        try { return doclibIPC.getStoreInstance().getAuthorizedRoots() || []; } catch (_) { return []; }
+      },
+      // 文档库已建索引：内存匹配，优先于 Spotlight / 全盘扫描
+      getIndexedDocs: () => {
+        try { return doclibIPC.getStoreInstance().listDocs('') || []; } catch (_) { return []; }
+      },
+    });
+
+    // 右键菜单用：关窗后统一回一条气泡（IPC 路径由 ipc/agent.js 自行提示，避免重复）
+    agentCloseFolders = async () => {
+      const r = await systemActions.closeFolderWindows();
+      try {
+        const text = r.closed
+          ? (r.count ? `已关闭 ${r.count} 个文件夹窗口` : '没有可关闭的文件夹窗口')
+          : '关闭失败：请检查自动化权限';
+        petNotify('system', text);
+      } catch (_) {}
+      return r;
+    };
+
+    registerAgentIPC({
+      panelWindow: agentPanelWindow,
+      chatStore: agentChatStore,
+      dshSessionIndex,
+      queue: agentQueue,
+      taskIntent,
+      taskRunner,
+      fileSearch,
+      systemActions,
+      getDb: () => db,
+      getMainWindow: () => mainWindow,
+      getPetManager: () => petManager,
+      getTurnService: ensureDshTurn,
+      onTurnState: mapPetTurnState,
+      quickChat: petQuickChat,
+    });
+    console.log('[PetAgent] Panel + agent IPC initialized');
+  } catch (e) {
+    console.error('[PetAgent] Init error:', e);
+  }
+
+  // ─── 豆包 CLI 任务 IPC（面板列表 / 桌宠提醒 / 跨进程巡检）───
+  // 仅接线；执行/档案/归档全部在 main-process/doubao-cli/*，运行态依赖经 getter 取用
+  try {
+    registerDoubaoCliIPC({
+      getService: () => doubaoPet,
+      getPetManager: () => petManager,
+      getPanelWindow: () => agentPanelWindow,
+      getDoclibStore: () => doclibIPC.getStoreInstance(),
+    });
+    console.log('[DoubaoCli] IPC initialized');
+  } catch (e) {
+    console.error('[DoubaoCli] IPC init error:', e);
+  }
+
+  // ─── 小忆速记 IPC（知识跟随走豆包 CLI）───
+  try {
+    registerKnowledgeIPC({ log: console });
+    console.log('[Knowledge] IPC initialized');
+  } catch (e) {
+    console.error('[Knowledge] IPC init error:', e);
+  }
+
   // v2.0: 加载自定义服务器地址，然后自动登录
   loadCustomServerUrls();
+  // 本地账号 IPC（仅在功能开关打开时挂载；关闭时渲染层也看不到入口）
+  if (FEATURE_FLAGS.localAuth) {
+    registerLocalAuthIPC({
+      ipcMain,
+      localStore: localAuthStore,
+      establish: establishLocalSession,
+      logout: handleLocalLogout,
+    });
+  }
   autoLogin().then(() => {
     console.log('[Auth] Auto login process completed');
     // 登录成功后启动配置定期同步
@@ -13864,6 +11428,11 @@ app.on('before-quit', () => {
   } catch (_) {}
   // 使用新的剪贴板调度器停止方法
   stopClipboardWatcher();
+  // 销毁桌面宠物窗口并注销其 IPC（随主程序退出，不留孤儿窗口）
+  try { petManager && petManager.destroy(); } catch (_) {}
+  petManager = null;
+  try { petPower && petPower.destroy(); } catch (_) {}
+  petPower = null;
   // 清理 CC 子进程（避免僵尸进程）
   if (ccAbortController) {
     try { ccAbortController.abort(); } catch (_) {}
@@ -13954,6 +11523,10 @@ ipcMain.handle('db-save-tasks', async (event, tasks) => {
       vectorQueue?.enqueue('delete', 'tasks', { id: oldId });
     }
   }
+  // 桌面宠物的「新待办 / 待办完成」即时反馈改由渲染层在用户操作当下通过
+  // IPC `pet:task-event` 直接上报（见 app.js completeTask / saveTask）。
+  // 此处的 db-save-tasks 由每 5 分钟一次的批量同步触发，无法保证即时性，
+  // 故不再在此做 diff 提醒，以免延迟/重复弹窗。
   db.data.tasks = tasks;
   db.save();
   return { success: true };
@@ -14031,6 +11604,9 @@ function createChildWindow(type, options = {}) {
     },
     icon: icon
   });
+
+  // 链接跳转防护：子窗口同样不得被网页导航顶掉
+  navigationGuard.harden(childWindow.webContents);
 
   // 加载对应的页面视图
   childWindow.loadFile(path.join(__dirname, 'src', 'index.html'), {
@@ -14559,381 +12135,6 @@ function buildInlinePrompt(intent, profile, ctx) {
   }
 }
 
-// === Prompt 文件管理 IPC ===
-const PROMPT_META = [
-  { file: 'task_recognition_v2.0.md', name: '任务识别 v2.0 (单体/降级)', icon: '📋', desc: '从剪贴板/输入文本识别待办事项（单体 Prompt，拆分模式降级时使用）', used_in: '剪贴板检测降级 + AI任务分析' },
-  { file: 'clipboard_classify.md', name: '剪贴板意图分类 (L1)', icon: '🏷️', desc: 'Level 1 轻量意图分类，判断 chat/task/info/question，决定后续路由', used_in: '剪贴板检测 Level 1（高频）' },
-  { file: 'clipboard_task_create.md', name: '任务创建 (L2a)', icon: '✅', desc: 'Level 2a 任务详情提取：时间解析/SMART/优先级/周期性', used_in: '剪贴板检测 Level 2a（L1判定为task时）' },
-  { file: 'clipboard_info_extract.md', name: '信息提取+记忆提炼 (L2b)', icon: '📝', desc: 'Level 2b 有效信息提取+结构化记忆提炼：标题/分类/SMART/人物/主题/关键观点/实体/情感/重要性/TTL（合并 memory_extraction_v2.0 功能）', used_in: '剪贴板检测 Level 2b（L1判定为info时）' },
-  { file: 'clipboard_recommend.md', name: '推荐分类 (L2c)', icon: '💡', desc: 'Level 2c 推荐意图分类：疑问/技术问题/求证', used_in: '剪贴板检测 Level 2c（L1判定为question时）' },
-  { file: 'memory_extraction_v2.0.md', name: '记忆提取 v2.0 (降级备选)', icon: '🧠', desc: '从文本中提取结构化记忆（人物/主题/关键观点/实体/SMART/TTL等）。⚠️ v3.1 起已合并到 L2b (clipboard_info_extract.md)，本文件仅在拆分模式降级时作为独立 AI 调用使用', used_in: '剪贴板记忆提取（降级模式独立调用）' },
-  { file: 'priority_agent.md', name: '优先级规划 Agent', icon: '🎯', desc: '今日排程和任务优先级排序，生成 Top 5 和时间分配建议', used_in: 'Agent 对话（今日排程/优先级）' },
-  { file: 'knowledge_agent.md', name: '知识梳理 Agent', icon: '📚', desc: '笔记聚类、重复检测和知识整理，发现主题和关联', used_in: 'Agent 对话（整理笔记/知识梳理）' },
-  { file: 'memory_agent.md', name: '记忆整理 Agent', icon: '🔄', desc: '记忆晋升/降级/淘汰/合并建议，保持记忆系统健康', used_in: 'Agent 对话（整理记忆/记忆管理）' },
-  { file: 'report_agent.md', name: '日报周报 Agent', icon: '📊', desc: '生成工作日报和周报，总结完成/待办/洞察和明日计划', used_in: 'Agent 对话（生成日报/周报）' },
-  { file: 'chat_agent.md', name: '通用对话 Agent', icon: '💬', desc: '日常聊天和通用问答，作为其他 Agent 的兜底', used_in: 'Agent 对话（通用聊天）' },
-];
-
-ipcMain.handle('prompt:list-files', async () => {
-  return PROMPT_META.map(m => {
-    const filePath = path.join(PROMPT_DIR, m.file);
-    let exists = false, size = 0, modifiedAt = null;
-    try {
-      const stat = fs.statSync(filePath);
-      exists = true; size = stat.size; modifiedAt = stat.mtime.toISOString();
-    } catch {}
-    return { ...m, exists, size, modifiedAt };
-  });
-});
-
-ipcMain.handle('prompt:read-file', async (_, filename) => {
-  // 安全检查：只允许读取 prompts/ 目录下的 .md 文件
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许读取 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, safeName);
-  if (!filePath.startsWith(PROMPT_DIR)) return { success: false, error: '路径非法' };
-  try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return { success: true, content, filename: safeName };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('prompt:write-file', async (_, filename, content) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许写入 .md 文件' };
-  // 支持主目录和 candidates 子目录
-  let filePath = path.join(PROMPT_DIR, safeName);
-  if (!fs.existsSync(filePath)) {
-    const candPath = path.join(PROMPT_DIR, 'candidates', safeName);
-    if (fs.existsSync(candPath)) filePath = candPath;
-  }
-  if (!filePath.startsWith(PROMPT_DIR)) return { success: false, error: '路径非法' };
-  try {
-    // 先备份
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    if (fs.existsSync(filePath)) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(filePath, path.join(backupDir, `${safeName}.${ts}.bak`));
-    }
-    fs.writeFileSync(filePath, content, 'utf8');
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('prompt:reset-file', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许重置 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, safeName);
-  try {
-    // 从备份恢复，或者删除文件让系统重新生成
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (fs.existsSync(backupDir)) {
-      const backups = fs.readdirSync(backupDir)
-        .filter(f => f.startsWith(safeName) && f.endsWith('.bak'))
-        .sort();
-      if (backups.length > 0) {
-        fs.copyFileSync(path.join(backupDir, backups[0]), filePath);
-        return { success: true, method: 'backup', backupFile: backups[0] };
-      }
-    }
-    return { success: false, error: '无备份文件可恢复，请手动编辑或重新下载' };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 列出指定 Prompt 的所有备份版本
-ipcMain.handle('prompt:list-backups', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许 .md 文件' };
-  try {
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (!fs.existsSync(backupDir)) return { success: true, backups: [] };
-    
-    const backups = fs.readdirSync(backupDir)
-      .filter(f => f.startsWith(safeName) && f.endsWith('.bak'))
-      .sort()
-      .reverse() // 最新的排前面
-      .map(f => {
-        // 从文件名提取时间戳：task_recognition_v2.0.md.2025-01-15T03-00-00-000Z.bak
-        const tsMatch = f.match(/\.(\d{4}-\d{2}-\d{2}T[\d-]+Z)\.bak$/);
-        const timestamp = tsMatch ? tsMatch[1].replace(/-/g, (m, i) => i > 10 ? ':' : m) : '';
-        const stat = fs.statSync(path.join(backupDir, f));
-        return {
-          filename: f,
-          timestamp,
-          size: stat.size,
-          date: stat.mtime.toISOString()
-        };
-      });
-    return { success: true, backups };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 恢复到指定备份版本
-ipcMain.handle('prompt:restore-backup', async (_, filename, backupFilename) => {
-  const safeName = path.basename(filename);
-  const safeBackup = path.basename(backupFilename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许 .md 文件' };
-  try {
-    const filePath = path.join(PROMPT_DIR, safeName);
-    const backupPath = path.join(PROMPT_DIR, 'backups', safeBackup);
-    if (!fs.existsSync(backupPath)) return { success: false, error: '备份文件不存在' };
-    
-    // 先备份当前版本
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (fs.existsSync(filePath)) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(filePath, path.join(backupDir, `${safeName}.${ts}.bak`));
-    }
-    
-    // 恢复指定备份
-    fs.copyFileSync(backupPath, filePath);
-    return { success: true, restoredFrom: safeBackup };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// 初始化为内置 Prompt（重置到出厂设置）
-ipcMain.handle('prompt:reset-to-builtin', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许 .md 文件' };
-  try {
-    const builtinPath = path.join(__dirname, 'prompts', safeName);
-    if (!fs.existsSync(builtinPath)) return { success: false, error: '内置 Prompt 文件不存在' };
-    
-    const filePath = path.join(PROMPT_DIR, safeName);
-    // 先备份当前版本
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    if (fs.existsSync(filePath)) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(filePath, path.join(backupDir, `${safeName}.${ts}.bak`));
-    }
-    
-    // 复制内置版本
-    fs.copyFileSync(builtinPath, filePath);
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('prompt:download-file', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许下载 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, safeName);
-  try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return { success: true, content, filename: safeName };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('prompt:upload-file', async (_, filename, content) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许上传 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, safeName);
-  if (!filePath.startsWith(PROMPT_DIR)) return { success: false, error: '路径非法' };
-  try {
-    // 备份旧文件
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    if (fs.existsSync(filePath)) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(filePath, path.join(backupDir, `${safeName}.${ts}.bak`));
-    }
-    fs.writeFileSync(filePath, content, 'utf8');
-    return { success: true };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// === Prompt 变量预览 IPC ===
-ipcMain.handle('prompt:get-variables', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许读取 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, safeName);
-  if (!fs.existsSync(filePath)) return { success: false, error: '文件不存在' };
-  try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    const profile = loadProfile();
-    // 提取模板中用到的变量
-    const varRegex = /\{\{(#each\s+)?(#if\s+)?([a-zA-Z0-9_.]+)\}\}/g;
-    const vars = new Set();
-    let match;
-    while ((match = varRegex.exec(content)) !== null) {
-      if (match[3] && !match[3].startsWith('@') && match[3] !== 'this' && match[3] !== 'else') {
-        vars.add(match[3]);
-      }
-    }
-    // 每个变量标记来源
-    const varInfo = [...vars].map(v => {
-      let source = 'auto'; // auto = 自动填充, profile = 来自画像, custom = 可自定义
-      let currentValue = null;
-      let label = v;
-      if (v.startsWith('user_profile.')) {
-        source = 'profile';
-        const key = v.replace('user_profile.', '');
-        currentValue = profile.user?.[key] ?? null;
-        const labels = { name: '姓名', english_name: '英文名', role: '角色', industries: '行业' };
-        label = labels[key] || key;
-      } else if (v === 'current_time') {
-        source = 'auto';
-        currentValue = new Date().toLocaleString('zh-CN');
-        label = '当前时间';
-      } else if (v === 'source_meta.app' || v === 'source_meta.type') {
-        source = 'auto';
-        label = v === 'source_meta.app' ? '来源应用' : '来源类型';
-        currentValue = '运行时自动填充';
-      } else if (v === 'input_text') {
-        source = 'auto';
-        label = '输入文本';
-        currentValue = '运行时自动填充';
-      } else if (['frequent_persons', 'active_projects', 'priority_signals', 'low_priority_signals'].includes(v)) {
-        source = 'profile';
-        const map = { frequent_persons: '高频人物', active_projects: '活跃项目', priority_signals: '高优先级触发词', low_priority_signals: '低优先级触发词' };
-        label = map[v];
-        currentValue = profile[v] || profile.preferences?.[v] || [];
-      } else if (['positive_examples', 'negative_examples'].includes(v)) {
-        source = 'auto';
-        label = v === 'positive_examples' ? '正样本（历史）' : '负样本（历史）';
-        currentValue = '运行时从反馈日志加载';
-      } else if (['tasks', 'tasks_count', 'memories', 'notes', 'entities', 'known_entities'].includes(v)) {
-        source = 'auto';
-        const map = { tasks: '任务列表', tasks_count: '任务数量', memories: '记忆列表', notes: '笔记列表', entities: '实体列表', known_entities: '已知实体' };
-        label = map[v] || v;
-        currentValue = '运行时从数据库加载';
-      } else if (['report_type', 'completed_tasks', 'completed_count', 'pending_tasks', 'pending_count', 'new_memories', 'new_memories_count', 'feedback_entries', 'weekly_completed', 'pomodoro_count', 'ai_calls'].includes(v)) {
-        source = 'auto';
-        const map = { report_type: '报告类型', completed_tasks: '已完成任务', completed_count: '完成数量', pending_tasks: '待办任务', pending_count: '待办数量', new_memories: '新记忆', new_memories_count: '新记忆数量', feedback_entries: '反馈日志', weekly_completed: '本周完成', pomodoro_count: '番茄钟数', ai_calls: 'AI调用数' };
-        label = map[v] || v;
-        currentValue = '运行时自动填充';
-      }
-      return { name: v, label, source, currentValue };
-    });
-    return { success: true, variables: varInfo };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// === 优化器历史记录 IPC ===
-ipcMain.handle('optimizer:history', async () => {
-  const candidatesDir = path.join(PROMPT_DIR, 'candidates');
-  if (!fs.existsSync(candidatesDir)) return { history: [] };
-  try {
-    const files = fs.readdirSync(candidatesDir);
-    const reports = files.filter(f => f.endsWith('.report.json'));
-    const history = reports.map(f => {
-      try {
-        const report = JSON.parse(fs.readFileSync(path.join(candidatesDir, f), 'utf8'));
-        report.reportFile = f;
-        report.promptFile = f.replace('.report.json', '.md');
-        return report;
-      } catch { return null; }
-    }).filter(Boolean).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-    return { history };
-  } catch (e) {
-    return { history: [], error: e.message };
-  }
-});
-
-ipcMain.handle('optimizer:read-report', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.report.json')) return { success: false, error: '只允许读取 .report.json 文件' };
-  const filePath = path.join(PROMPT_DIR, 'candidates', safeName);
-  try {
-    const report = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return { success: true, report };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('optimizer:read-candidate', async (_, filename) => {
-  const safeName = path.basename(filename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许读取 .md 文件' };
-  const filePath = path.join(PROMPT_DIR, 'candidates', safeName);
-  try {
-    const content = fs.readFileSync(filePath, 'utf8');
-    return { success: true, content };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('optimizer:apply-to-main', async (_, candidateFilename) => {
-  const safeName = path.basename(candidateFilename);
-  if (!safeName.endsWith('.md')) return { success: false, error: '只允许 .md 文件' };
-  const candidatePath = path.join(PROMPT_DIR, 'candidates', safeName);
-  if (!fs.existsSync(candidatePath)) return { success: false, error: '候选文件不存在' };
-  try {
-    // 从文件名提取模块名
-    const moduleName = safeName.split('_').slice(0, -1).join('_') || 'task_recognition';
-    const targetPath = path.join(PROMPT_DIR, `${moduleName}_v2.0.md`);
-    // 备份
-    const backupDir = path.join(PROMPT_DIR, 'backups');
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    if (fs.existsSync(targetPath)) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(targetPath, path.join(backupDir, `${moduleName}_v2.0.md.${ts}.bak`));
-    }
-    // 复制候选到主文件
-    fs.copyFileSync(candidatePath, targetPath);
-    return { success: true, module: moduleName, targetFile: `${moduleName}_v2.0.md` };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-// === Phase 3: Prompt 优化器 IPC ===
-ipcMain.handle('optimizer:list-candidates', async () => {
-  const candidatesDir = path.join(PROMPT_DIR, 'candidates');
-  if (!fs.existsSync(candidatesDir)) return { candidates: [] };
-  try {
-    const files = fs.readdirSync(candidatesDir).filter(f => f.endsWith('.md'));
-    const reports = fs.readdirSync(candidatesDir).filter(f => f.endsWith('.report.json'));
-    return {
-      candidates: files.map(f => {
-        const name = f.replace('.md', '');
-        const reportFile = reports.find(r => r.startsWith(name));
-        let report = null;
-        if (reportFile) {
-          try { report = JSON.parse(fs.readFileSync(path.join(candidatesDir, reportFile), 'utf8')); } catch {}
-        }
-        return { name, filename: f, report };
-      })
-    };
-  } catch { return { candidates: [] }; }
-});
-
-ipcMain.handle('optimizer:apply-candidate', async (_, filename) => {
-  try {
-    const candidatesDir = path.join(PROMPT_DIR, 'candidates');
-    const candidatePath = path.join(candidatesDir, filename);
-    if (!fs.existsSync(candidatePath)) return { success: false, error: '候选文件不存在' };
-
-    // 从文件名提取模块名
-    const moduleName = filename.split('_').slice(0, -1).join('_') || 'task_recognition';
-    const activeLink = path.join(PROMPT_DIR, `${moduleName}_active.md`);
-    if (fs.existsSync(activeLink)) fs.unlinkSync(activeLink);
-    fs.symlinkSync(candidatePath, activeLink);
-    console.log(`[Optimizer] Active prompt switched to: ${filename}`);
-    return { success: true, module: moduleName };
-  } catch (error) { return { success: false, error: error.message }; }
-});
-
 // ========== 知识跟随模块 ==========
 
 // 知识项数据存储
@@ -14985,7 +12186,6 @@ function saveKnowledgeRecommendations(recs) {
 
 // 设备指纹
 let cachedDeviceFingerprint = null;
-let syncDeviceId = null; // 同步引擎的 device_id（从渲染进程传入，用于图片上传等场景）
 function getDeviceFingerprint() {
   if (cachedDeviceFingerprint) return cachedDeviceFingerprint;
 
@@ -15272,6 +12472,20 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
     return null;
   }
 
+  // 🔒 严格采纳门控：模型明确 admit=false（零碎片段/UI文案/半截话/无上下文）→ 直接丢弃
+  if (classification.admit === false) {
+    const why = classification.reject_reason || classification.quick_reason || '未通过严格采纳门控';
+    _sendLog('[AI] 🚫 L1 严格门控拒绝：' + why + '，不入记事本');
+    return {
+      skipped: true,
+      reason: 'strict_gate:' + why,
+      classification,
+      is_task: false,
+      is_valid_info: false,
+      needs_recommendation: false,
+    };
+  }
+
   // 高置信度闲聊 → 直接丢弃，不调后续 AI
   if (classification.intent === 'chat' && classification.confidence > 0.85) {
     _sendLog('[AI] 🚫 L1 判定为闲聊 (confidence>' + classification.confidence + ')，跳过后续分析');
@@ -15310,11 +12524,12 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
   // Level 2: 并行调用
   _sendLog(`[AI] 🔀 L2 路由: task=${needTask} info=${needInfo} recommend=${needRecommend}`);
   const level2Promises = [];
+  let taskL2Promise = null; // 单独持有任务提取 Promise，用于尽早弹待办弹窗
 
   if (needTask) {
     const taskPrompt = buildTaskCreatePrompt(traceId);
     if (taskPrompt) {
-      level2Promises.push(
+      taskL2Promise =
         callAI({
           module: 'clipboard_task_create',
           category: 'highvol',
@@ -15333,8 +12548,8 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
           if (m) jsonStr = m[1].trim();
           try { return { type: 'task', data: JSON.parse(jsonStr) }; }
           catch { return { type: 'task', data: null, error: 'parse_failed' }; }
-        }).catch(e => ({ type: 'task', data: null, error: e.message }))
-      );
+        }).catch(e => ({ type: 'task', data: null, error: e.message }));
+      level2Promises.push(taskL2Promise);
       incrementAICallCount();
     }
   }
@@ -15395,6 +12610,43 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
     }
   }
 
+  // 高/中置信待办：任务字段一旦解析出来就立刻通知前端弹窗，
+  // 不必等待 info 记忆提取 / recommend 等更慢的 L2 调用（笔记仍在下方照常保存）。
+  let taskPopupEmitted = false;
+  if (taskL2Promise) {
+    taskL2Promise.then(r => {
+      try {
+        const d = r && r.data;
+        if (!d || !mainWindow || mainWindow.isDestroyed()) return;
+        const conf = classification.confidence || 0;
+        if (conf < FILTER_CONFIG.lowConfidenceThreshold) return;
+        let dueDateISO = d.time?.normalized ? new Date(d.time.normalized).toISOString() : null;
+        if (dueDateISO && d.time?.raw) dueDateISO = validateTimeSemantic(d.time.raw, dueDateISO);
+        const baseTask = {
+          title: d.title,
+          description: d.description,
+          dueDate: dueDateISO,
+          priority: d.priority || 'medium',
+          estimatedDuration: 60,
+          tags: d.tags || [],
+          confidence: conf,
+          reason: d.reason || classification.quick_reason || '',
+        };
+        if (conf >= FILTER_CONFIG.confidenceThreshold) {
+          taskPopupEmitted = true;
+          _sendLog(`[AI] ⚡ 待办提前弹窗(不等L2其余): title="${d.title}" confidence=${conf}`);
+          mainWindow.webContents.send('clipboard-task-detected', { rawText: text, task: baseTask, knowledgeIntent: null });
+        } else {
+          taskPopupEmitted = true;
+          _sendLog(`[AI] 🟡 候选待办提前提示: title="${d.title}" confidence=${conf}`);
+          mainWindow.webContents.send('clipboard-candidate-detected', { rawText: text, task: baseTask, knowledgeIntent: null });
+        }
+      } catch (e) {
+        console.warn('[AI] early task popup failed:', e.message);
+      }
+    }).catch(() => {});
+  }
+
   // 等待所有 Level 2 完成
   const level2Results = await Promise.all(level2Promises);
 
@@ -15420,6 +12672,10 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
     smart_level: null,
     smart_missing: [],
     smart_optimized: false,
+    // 记事本准入门控（由 L2b 提供；null 表示该路径未评估，交给代码硬门兜底）
+    note_eligible: null,
+    note_content: null,
+    note_reject_reason: null,
     // 记忆提取字段（由 L2b 合并提供，覆盖 memory_extraction_v2.0 功能）
     memory_type: null,
     memory_category: null,
@@ -15472,6 +12728,12 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
       if (!merged.smart_level) merged.smart_level = result.data.smart_level;
       if (!merged.smart_missing?.length) merged.smart_missing = result.data.smart_missing || [];
       merged.smart_optimized = merged.smart_optimized || result.data.smart_optimized;
+      // 记事本准入（≥200字 + SMART 完整性）与 AI 改写正文
+      if (typeof result.data.note_eligible === 'boolean') merged.note_eligible = result.data.note_eligible;
+      if (typeof result.data.note_content === 'string' && result.data.note_content.trim()) {
+        merged.note_content = result.data.note_content;
+      }
+      if (result.data.note_reject_reason) merged.note_reject_reason = result.data.note_reject_reason;
       // 记忆提取字段（L2b 合并了 memory_extraction_v2.0 功能）
       merged.memory_type = result.data.memory_type || null;
       merged.memory_category = result.data.memory_category || null;
@@ -15506,6 +12768,9 @@ async function analyzeClipboardSplit(text, traceId, userPrompt, isBufferMerged, 
   if (merged.is_task && !merged.is_valid_info) {
     merged.is_valid_info = true; // task 同时也是有效信息
   }
+
+  // 带回“待办弹窗是否已提前发送”，供调用方保存尾去重（避免二次弹窗）
+  merged.taskPopupEmitted = taskPopupEmitted;
 
   _sendLog(`[AI] ✅ 拆分分析完成: task=${merged.is_task} info=${merged.is_valid_info} recommend=${merged.needs_recommendation}`);
   return merged;
@@ -15597,871 +12862,6 @@ function classifyClipboardIntent(text, aiResult) {
     return 'query_question';
   }
   return maxIntents[0][0];
-}
-
-// ========== 知识萃取系统 ==========
-
-// 知识原子提取：从笔记内容中提取知识原子
-async function extractKnowledgeAtoms(content, sourceNoteId, tags) {
-  try {
-    const promptPath = path.join(PROMPT_DIR, 'knowledge_atom_extraction.md');
-    let promptTemplate;
-    try {
-      promptTemplate = fs.readFileSync(promptPath, 'utf8');
-    } catch (e) {
-      // Prompt 文件不存在，使用内置模板
-      promptTemplate = `从以下笔记内容中提取1-3个知识原子（最小可复用知识单元）。
-
-规则：
-- 每个原子是一句独立的、可脱离原文理解的知识点
-- 类型：fact(事实)/rule(规则)/insight(洞察)/procedure(步骤)/question(未解决问题)
-- 如果笔记中有疑问或未解决的问题，务必提取为 question 类型
-- 领域分类：技术-ADP/技术-部署/技术-数据库/技术-前端/技术-后端/技术-网络/产品-智能体/产品-知识库/项目-管理/商务-招投标/通用
-- 重要度 0-1（关键规则0.9+，重要事实0.7+，有用信息0.5+，辅助0.3+）
-
-输出严格JSON：
-{"atoms":[{"content":"...","type":"fact","domain":"技术-XX","importance":0.8}]}
-
-笔记内容：
-{content}`;
-    }
-
-    const prompt = promptTemplate
-      .replace('{title}', '')
-      .replace('{content}', content.substring(0, 1500));
-
-    const { response } = await callAI({
-      module: 'knowledge_extract_atoms',
-      category: 'lowvol',
-      messages: [{ role: 'user', content: prompt }],
-      fetchOptions: { temperature: 0.3, max_tokens: 1000 },
-    });
-
-    if (!response.ok) {
-      console.error('[Knowledge] Atom extraction API error:', response.status);
-      return;
-    }
-
-    const data = await response.json();
-    const rawText = data.choices?.[0]?.message?.content || '';
-
-    // 解析 JSON
-    let parsed;
-    try {
-      const jsonStr = rawText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-      parsed = JSON.parse(jsonStr);
-    } catch (e) {
-      console.error('[Knowledge] Atom extraction parse error:', e, 'raw:', rawText.substring(0, 200));
-      return;
-    }
-
-    if (!parsed.atoms || !Array.isArray(parsed.atoms)) return;
-
-    // 保存提取的原子
-    const savedAtoms = [];
-    for (const atomData of parsed.atoms) {
-      if (!atomData.content || atomData.content.trim().length < 5) continue;
-      const atom = knowledgeStore.addAtom({
-        content: atomData.content.trim(),
-        source_note_ids: [sourceNoteId],
-        domain: atomData.domain || '通用',
-        type: atomData.type || 'fact',
-        importance: atomData.importance ?? 0.5
-      });
-      if (atom) savedAtoms.push(atom);
-    }
-
-    if (savedAtoms.length > 0) {
-      console.log('[Knowledge] Extracted', savedAtoms.length, 'atoms from note:', sourceNoteId);
-      // 通知前端知识图谱更新
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:atoms-updated', { count: savedAtoms.length });
-      }
-    }
-  } catch (e) {
-    console.error('[Knowledge] extractKnowledgeAtoms error:', e);
-  }
-}
-
-// ========== 知识聚类配置 ==========
-const CLUSTERING_CONFIG = {
-  BATCH_SIZE: 80,                    // 每批最大原子数
-  SINGLE_CALL_THRESHOLD: 80,         // 单次调用阈值
-  ATOM_CONTENT_MAX_LENGTH: 60,       // 原子内容截断长度（省 token：从80降到60）
-  CLUSTER_INFO_MAX_COUNT: 20,        // 已有簇最大展示数（省 token：从30降到20）
-  MAX_TOKENS_BATCH: 3000,            // 分批模式输出 token 上限（省 token：从4000降到3000）
-  MAX_TOKENS_SINGLE: 1500,           // 单次模式输出 token 上限（省 token：从2000降到1500）
-  TEMPERATURE: 0.3,                  // 聚类温度
-  BATCH_DELAY_MS: 500,               // 批次间隔（避免 QPS 限制）
-  MAX_RETRIES: 2,                    // 单批最大重试次数
-  DAILY_LIMIT: 1,                    // 每日聚类调用次数上限（省 token）
-  MIN_ATOMS_FOR_CLUSTERING: 3,       // 最少需要多少个未聚类原子才触发 AI 聚类
-};
-
-let clusteringAborted = false;
-let clusteringRunning = false;
-
-// 聚类每日调用计数
-const CLUSTERING_CALLS_KEY = 'memora_clustering_calls_count';
-const CLUSTERING_CALLS_DATE_KEY = 'memora_clustering_calls_date';
-
-function canMakeClusteringCall() {
-  const today = new Date().toISOString().split('T')[0];
-  const storedDate = getSetting(CLUSTERING_CALLS_DATE_KEY);
-  if (storedDate !== today) {
-    setSetting(CLUSTERING_CALLS_KEY, '0');
-    setSetting(CLUSTERING_CALLS_DATE_KEY, today);
-    return true;
-  }
-  const count = parseInt(getSetting(CLUSTERING_CALLS_KEY) || '0');
-  return count < CLUSTERING_CONFIG.DAILY_LIMIT;
-}
-
-function incrementClusteringCallCount() {
-  const today = new Date().toISOString().split('T')[0];
-  const storedDate = getSetting(CLUSTERING_CALLS_DATE_KEY);
-  if (storedDate !== today) {
-    setSetting(CLUSTERING_CALLS_KEY, '1');
-    setSetting(CLUSTERING_CALLS_DATE_KEY, today);
-  } else {
-    const count = parseInt(getSetting(CLUSTERING_CALLS_KEY) || '0');
-    setSetting(CLUSTERING_CALLS_KEY, (count + 1).toString());
-  }
-}
-
-function getClusteringCallStats() {
-  const today = new Date().toISOString().split('T')[0];
-  const storedDate = getSetting(CLUSTERING_CALLS_DATE_KEY);
-  if (storedDate !== today) return { count: 0, limit: CLUSTERING_CONFIG.DAILY_LIMIT, remaining: CLUSTERING_CONFIG.DAILY_LIMIT };
-  const count = parseInt(getSetting(CLUSTERING_CALLS_KEY) || '0');
-  return { count, limit: CLUSTERING_CONFIG.DAILY_LIMIT, remaining: Math.max(0, CLUSTERING_CONFIG.DAILY_LIMIT - count) };
-}
-
-// 原子内容压缩：保留核心语义，截断过长内容
-function compressAtomContent(atom) {
-  let content = atom.content || '';
-  const maxLen = CLUSTERING_CONFIG.ATOM_CONTENT_MAX_LENGTH;
-  if (content.length > maxLen) {
-    content = content.substring(0, Math.floor(maxLen * 0.75)) + '...' + content.substring(content.length - Math.floor(maxLen * 0.25));
-  }
-  return content;
-}
-
-// 簇信息精简：只保留 ID + 名称 + 关键词
-function compressClusterInfo(cluster) {
-  const kw = (cluster.keywords || []).slice(0, 3).join('/');
-  return `ID:${cluster.id} | ${cluster.name} | ${kw}`;
-}
-
-// 分批逻辑
-function splitIntoBatches(atoms, batchSize = CLUSTERING_CONFIG.BATCH_SIZE) {
-  const batches = [];
-  for (let i = 0; i < atoms.length; i += batchSize) {
-    batches.push(atoms.slice(i, i + batchSize));
-  }
-  return batches;
-}
-
-// 加载聚类 prompt 模板
-function loadClusteringPromptTemplate() {
-  const promptPath = path.join(PROMPT_DIR, 'knowledge_clustering.md');
-  try {
-    return fs.readFileSync(promptPath, 'utf8');
-  } catch (e) {
-    return `将以下知识原子按主题聚类。
-
-重要规则：
-1. 优先归入已有簇，只有确实无法归入时才新建簇
-2. 同一主题的原子应归入同一个簇，不要拆分到多个新建簇
-3. 尽量减少新建簇的数量，宁可归入稍相关的已有簇
-4. 新建簇时确保名称不与已有簇重复
-
-已有知识簇：
-{existing_clusters}
-
-待聚类原子：
-{unclustered_atoms}
-
-输出严格JSON：
-{"assignments":[{"atom_id":"...","cluster_id":"已有簇ID或null","new_cluster_name":"新建时","new_cluster_description":"新建时","new_cluster_keywords":["新建时"]}],"mature_cluster_ids":[]}`;
-  }
-}
-
-// 构建聚类 prompt（使用压缩内容）
-function buildClusteringPrompt(existingClusters, batchAtoms, promptTemplate) {
-  // 已有簇：按原子数排序取前 N 个
-  const sortedClusters = [...existingClusters]
-    .sort((a, b) => (b.atom_ids?.length || 0) - (a.atom_ids?.length || 0))
-    .slice(0, CLUSTERING_CONFIG.CLUSTER_INFO_MAX_COUNT);
-
-  const clusterStr = sortedClusters.map(c => compressClusterInfo(c)).join('\n');
-  const atomStr = batchAtoms.map(a =>
-    `ID:${a.id} | ${compressAtomContent(a)} | ${a.type} | ${a.domain}`
-  ).join('\n');
-
-  return promptTemplate
-    .replace('{existing_clusters}', clusterStr || '（暂无）')
-    .replace('{unclustered_atoms}', atomStr);
-}
-
-// 获取聚类用的 ADP 配置
-function getClusteringADPConfig() {
-  let clusteringAppKey, url;
-  if (authState.isLoggedIn && remoteConfig?.adp && !authState.forceLocalConfig) {
-    clusteringAppKey = remoteConfig.adp.clustering_app_key || '';
-    url = remoteConfig.adp.url || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  } else {
-    clusteringAppKey = getSetting('adp_clustering_app_key') || '';
-    url = getSetting('adp_url') || 'https://wss.lke.cloud.tencent.com/adp/v2/chat';
-  }
-  // 回退到 knowledge key
-  if (!clusteringAppKey || clusteringAppKey.trim() === '') {
-    clusteringAppKey = DEFAULT_ADP_CLUSTERING_APP_KEY;
-  }
-  return { clusteringAppKey: clusteringAppKey.trim(), url: normalizeADPUrl(url) };
-}
-
-// 单批 AI 调用 + 解析（使用 ADP SSE 接口）
-// v2.3: LLM 模式下自动切换为 LLM 调用
-async function processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount = 0) {
-  const prompt = buildClusteringPrompt(existingClusters, batchAtoms, promptTemplate);
-
-  // v2.3: LLM 模式下走 LLM
-  if (getGlobalAIMode() === 'llm') {
-    return await _processClusteringBatchLLM(batchAtoms, existingClusters, promptTemplate, prompt, retryCount);
-  }
-
-  // 登录检查
-  if (!authState.isLoggedIn) {
-    return { success: false, error: '聚类功能需要登录后使用', assignments: [] };
-  }
-
-  const { clusteringAppKey, url } = getClusteringADPConfig();
-  const convId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-  const requestId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-
-  const requestBody = {
-    RequestId: requestId,
-    ConversationId: convId,
-    AppKey: clusteringAppKey,
-    VisitorId: getDeviceFingerprint(),
-    Contents: [{ Type: 'text', Text: prompt }],
-    Incremental: true,
-    Stream: 'enable',
-    StreamingThrottle: 5
-  };
-
-  const startTime = Date.now();
-
-  try {
-    const httpUrl = normalizeADPUrl(url).replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
-    console.log('[Knowledge] Clustering via ADP, url:', httpUrl, 'appKey:', clusteringAppKey.substring(0, 10) + '...');
-
-    const response = await fetch(httpUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!response.ok) {
-      // 429 限流
-      if (response.status === 429 && retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-        console.warn('[Knowledge] ADP rate limited, retrying in 5s...');
-        await new Promise(r => setTimeout(r, 5000));
-        return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-      }
-      const errBody = await response.text().catch(() => '');
-      console.error('[Knowledge] ADP API error:', response.status, errBody.substring(0, 300));
-
-      // 记录审计日志
-      if (auditLogger) {
-        auditLogger.record({
-          module: 'knowledge_clustering',
-          model: 'adp',
-          baseUrl: url,
-          adpAppKey: clusteringAppKey,
-          input: { systemPromptLen: 0, userPromptLen: prompt.length, userPrompt: prompt },
-          output: { status: response.status, contentLen: 0, content: '', finishReason: null },
-          tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-          latencyMs: Date.now() - startTime,
-          error: `HTTP ${response.status}: ${errBody.substring(0, 200)}`,
-        });
-      }
-
-      return { success: false, error: `ADP 服务调用失败（${response.status}）`, assignments: [] };
-    }
-
-    // 读取 SSE 流式响应
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let fullText = '';
-    let currentEvent = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (clusteringAborted) {
-        reader.cancel();
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (line.startsWith('event:')) {
-          currentEvent = line.substring(6).trim();
-          continue;
-        }
-
-        if (line.startsWith('data:')) {
-          const data = line.substring(5).trim();
-          if (data === '[DONE]') break;
-          try {
-            const parsed = JSON.parse(data);
-            const eventName = currentEvent || parsed.event || '';
-
-            let deltaText = '';
-            if (eventName === 'text.delta') {
-              deltaText = parsed.Text || parsed.payload?.content?.[0]?.text || parsed.content?.text || '';
-            } else if (eventName === 'message.added' || eventName === 'content.added') {
-              deltaText = parsed.Content?.[0]?.Text || parsed.Text || '';
-            } else if (eventName === 'message.done') {
-              const doneText = parsed.Message?.Content?.[0]?.Text || parsed.Text || '';
-              if (doneText && !fullText) fullText = doneText;
-              break;
-            } else if (eventName === 'response.completed') {
-              break;
-            } else if (eventName === 'error' || parsed.error) {
-              const errMsg = parsed.error?.message || parsed.error?.code || JSON.stringify(parsed.error || parsed);
-              console.error('[Knowledge] Clustering ADP error:', errMsg);
-
-              if (auditLogger) {
-                auditLogger.record({
-                  module: 'knowledge_clustering',
-                  model: 'adp',
-                  baseUrl: url,
-                  adpAppKey: clusteringAppKey,
-                  input: { systemPromptLen: 0, userPromptLen: prompt.length, userPrompt: prompt },
-                  output: { status: response.status, contentLen: fullText.length, content: fullText, finishReason: 'error' },
-                  tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-                  latencyMs: Date.now() - startTime,
-                  error: errMsg,
-                });
-              }
-
-              return { success: false, error: `ADP 错误：${errMsg}`, assignments: [] };
-            }
-
-            if (deltaText) fullText += deltaText;
-          } catch (_) {
-            // 非 JSON 数据，跳过
-          }
-        }
-
-        if (line.trim() === '') {
-          currentEvent = '';
-        }
-      }
-    }
-
-    // 记录审计日志（成功）
-    if (auditLogger) {
-      auditLogger.record({
-        module: 'knowledge_clustering',
-        model: 'adp',
-        baseUrl: url,
-        adpAppKey: clusteringAppKey,
-        input: { systemPromptLen: 0, userPromptLen: prompt.length, userPrompt: prompt },
-        output: { status: 200, contentLen: fullText.length, content: fullText, finishReason: 'completed' },
-        tokens: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-        latencyMs: Date.now() - startTime,
-      });
-    }
-
-    // 解析 ADP 返回的 JSON
-    let parsed;
-    try {
-      // ADP 可能返回 markdown 包裹的 JSON
-      const jsonStr = fullText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-      // 提取 JSON 部分（ADP 可能在 JSON 前后有额外文字）
-      const jsonMatch = jsonStr.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        parsed = JSON.parse(jsonMatch[0]);
-      } else {
-        parsed = JSON.parse(jsonStr);
-      }
-    } catch (e) {
-      // JSON 解析失败，重试
-      if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-        console.warn('[Knowledge] Clustering parse error (ADP), retrying...', retryCount + 1, 'Raw:', fullText.substring(0, 200));
-        await new Promise(r => setTimeout(r, 1000));
-        return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-      }
-      console.error('[Knowledge] Clustering parse error after retries:', e, 'Raw:', fullText.substring(0, 200));
-      return { success: false, error: 'ADP 返回格式异常，无法解析聚类结果', assignments: [] };
-    }
-
-    return { success: true, assignments: parsed.assignments || [], mature_cluster_ids: parsed.mature_cluster_ids || [] };
-  } catch (e) {
-    if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-      console.warn('[Knowledge] Batch error (ADP), retrying...', retryCount + 1, e.message);
-      await new Promise(r => setTimeout(r, 1000));
-      return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-    }
-    return { success: false, error: e.message, assignments: [] };
-  }
-}
-
-// 应用聚类结果（创建簇 + 归属原子）
-function applyClusteringAssignments(assignments, unclustered) {
-  let clustersCreated = 0;
-  let atomsAssigned = 0;
-
-  for (const assignment of assignments) {
-    let clusterId = assignment.cluster_id;
-
-    // 新建簇前检查：是否已有同名簇？如有则直接归入
-    if (!clusterId && assignment.new_cluster_name) {
-      const existingCluster = knowledgeStore.getClusters().find(
-        c => c.name === assignment.new_cluster_name
-      );
-      if (existingCluster) {
-        clusterId = existingCluster.id;
-        console.log('[Knowledge] Reusing existing cluster:', existingCluster.name);
-      } else {
-        const cluster = knowledgeStore.addCluster({
-          name: assignment.new_cluster_name,
-          description: assignment.new_cluster_description || '',
-          keywords: assignment.new_cluster_keywords || [],
-          atom_ids: [],
-          domain: unclustered.find(a => a.id === assignment.atom_id)?.domain || '通用'
-        });
-        if (cluster) {
-          clusterId = cluster.id;
-          clustersCreated++;
-        }
-      }
-    }
-
-    // 归入簇
-    if (clusterId) {
-      const result = knowledgeStore.clusterAtom(assignment.atom_id, clusterId);
-      if (result) atomsAssigned++;
-    }
-  }
-
-  return { clustersCreated, atomsAssigned };
-}
-
-// 本地关键词预聚类：基于已有簇的关键词，把明显匹配的原子直接归入，减少 AI 调用量
-function localKeywordPreCluster(unclustered) {
-  if (!knowledgeStore) return { assigned: 0, remaining: unclustered };
-  
-  const existingClusters = knowledgeStore.getClusters();
-  if (existingClusters.length === 0) return { assigned: 0, remaining: unclustered };
-  
-  let assigned = 0;
-  const stillUnclustered = [];
-  
-  for (const atom of unclustered) {
-    let bestMatch = null;
-    let bestScore = 0;
-    const atomContent = (atom.content || '').toLowerCase();
-    const atomDomain = (atom.domain || '').toLowerCase();
-    
-    for (const cluster of existingClusters) {
-      const keywords = (cluster.keywords || []).map(k => k.toLowerCase());
-      const clusterName = (cluster.name || '').toLowerCase();
-      const clusterDomain = (cluster.domain || '').toLowerCase();
-      
-      let score = 0;
-      // 关键词命中
-      for (const kw of keywords) {
-        if (kw.length >= 2 && atomContent.includes(kw)) {
-          score += 2;
-        }
-      }
-      // 簇名命中
-      if (clusterName.length >= 2 && atomContent.includes(clusterName)) {
-        score += 3;
-      }
-      // 同领域加分
-      if (atomDomain && clusterDomain && atomDomain === clusterDomain) {
-        score += 1;
-      }
-      
-      if (score > bestScore && score >= 3) {
-        bestScore = score;
-        bestMatch = cluster;
-      }
-    }
-    
-    if (bestMatch) {
-      const result = knowledgeStore.clusterAtom(atom.id, bestMatch.id);
-      if (result) {
-        assigned++;
-        console.log(`[Knowledge] Local pre-cluster: atom "${atom.content?.substring(0, 30)}..." → cluster "${bestMatch.name}" (score=${bestScore})`);
-      } else {
-        stillUnclustered.push(atom);
-      }
-    } else {
-      stillUnclustered.push(atom);
-    }
-  }
-  
-  return { assigned, remaining: stillUnclustered };
-}
-
-// 知识聚类：将未归簇的原子智能分组（支持分批处理）
-// LLM 模式下的聚类批次处理
-async function _processClusteringBatchLLM(batchAtoms, existingClusters, promptTemplate, prompt, retryCount = 0) {
-  try {
-    console.log('[Knowledge] Clustering via LLM (LLM mode), atoms:', batchAtoms.length);
-    const { response } = await callAI({
-      module: 'knowledge_clustering',
-      category: 'lowvol',
-      messages: [{ role: 'user', content: prompt }],
-      fetchOptions: { temperature: 0.3, max_tokens: 4000, response_format: { type: 'json_object' } },
-    });
-
-    if (!response || !response.ok) {
-      if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-        console.warn('[Knowledge] LLM clustering failed, retrying...', retryCount + 1);
-        await new Promise(r => setTimeout(r, 2000));
-        return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-      }
-      return { success: false, error: 'LLM 调用失败', assignments: [] };
-    }
-
-    let fullText = '';
-    if (response._fullContent) {
-      fullText = response._fullContent;
-    } else {
-      const data = await response.json();
-      fullText = data.choices?.[0]?.message?.content || '';
-    }
-
-    if (!fullText) {
-      if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-        await new Promise(r => setTimeout(r, 1000));
-        return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-      }
-      return { success: false, error: 'LLM 返回内容为空', assignments: [] };
-    }
-
-    // 解析 JSON
-    try {
-      const jsonStr = fullText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-      const parsed = JSON.parse(jsonStr);
-      incrementClusteringCallCount();
-      return { success: true, assignments: parsed.assignments || [], mature_cluster_ids: parsed.mature_cluster_ids || [] };
-    } catch (e) {
-      if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-        console.warn('[Knowledge] Clustering parse error (LLM), retrying...', retryCount + 1);
-        await new Promise(r => setTimeout(r, 1000));
-        return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-      }
-      return { success: false, error: 'JSON 解析失败', assignments: [] };
-    }
-  } catch (e) {
-    if (retryCount < CLUSTERING_CONFIG.MAX_RETRIES) {
-      console.warn('[Knowledge] Batch error (LLM), retrying...', retryCount + 1, e.message);
-      await new Promise(r => setTimeout(r, 1000));
-      return processClusteringBatch(batchAtoms, existingClusters, promptTemplate, retryCount + 1);
-    }
-    return { success: false, error: e.message, assignments: [] };
-  }
-}
-
-async function autoClusterAtoms() {
-  try {
-    let unclustered = knowledgeStore.getAtoms({ unclustered: true });
-    if (unclustered.length < CLUSTERING_CONFIG.MIN_ATOMS_FOR_CLUSTERING) {
-      console.log('[Knowledge] Too few unclustered atoms for clustering:', unclustered.length);
-      return {
-        clustersCreated: 0,
-        atomsAssigned: 0,
-        message: unclustered.length === 0
-          ? '没有待聚类的知识原子，所有原子都已归入知识簇'
-          : `待聚类原子仅 ${unclustered.length} 个，至少需要 ${CLUSTERING_CONFIG.MIN_ATOMS_FOR_CLUSTERING} 个才能进行智能聚类`
-      };
-    }
-
-    // 本地关键词预聚类：减少需要发往 AI 的原子数量（省 token）
-    const preResult = localKeywordPreCluster(unclustered);
-    let localAssigned = preResult.assigned;
-    unclustered = preResult.remaining;
-    
-    if (localAssigned > 0) {
-      console.log(`[Knowledge] Local pre-cluster assigned ${localAssigned} atoms, ${unclustered.length} remaining for AI`);
-      // 通知前端预聚类结果
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-progress', {
-          currentBatch: 0, totalBatches: 1, atomsAssigned: localAssigned,
-          message: `本地预聚类 ${localAssigned} 个原子，剩余 ${unclustered.length} 个需要 AI 智能聚类...`
-        });
-      }
-    }
-    
-    // 如果预聚类后剩余原子不足，直接返回
-    if (unclustered.length < CLUSTERING_CONFIG.MIN_ATOMS_FOR_CLUSTERING) {
-      return {
-        clustersCreated: 0,
-        atomsAssigned: localAssigned,
-        message: localAssigned > 0
-          ? `本地关键词聚类 ${localAssigned} 个原子，无需 AI 聚类`
-          : '没有待聚类的知识原子'
-      };
-    }
-
-    clusteringAborted = false;
-    const adpConfig = getClusteringADPConfig();
-    console.log('[Knowledge] autoClusterAtoms starting:', {
-      unclusteredCount: unclustered.length,
-      adpUrl: adpConfig.url,
-      clusteringAppKey: adpConfig.clusteringAppKey ? `${adpConfig.clusteringAppKey.substring(0, 10)}...` : 'MISSING',
-      isLoggedIn: authState.isLoggedIn,
-    });
-    const promptTemplate = loadClusteringPromptTemplate();
-    const existingClusters = knowledgeStore.getClusters();
-
-    let totalClustersCreated = 0;
-    let totalAtomsAssigned = localAssigned; // 包含本地预聚类数量
-    const failedBatches = [];
-    let wasAborted = false;
-
-    // 判断是否需要分批
-    if (unclustered.length <= CLUSTERING_CONFIG.SINGLE_CALL_THRESHOLD) {
-      // 单次调用模式（原子数 ≤ 阈值）
-      console.log('[Knowledge] Single-batch clustering:', unclustered.length, 'atoms');
-
-      // 通知前端开始
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-progress', {
-          currentBatch: 1, totalBatches: 1, atomsAssigned: 0,
-          message: '正在智能聚类...'
-        });
-      }
-
-      const result = await processClusteringBatch(unclustered, existingClusters, promptTemplate);
-
-      if (result.success) {
-        const applyResult = applyClusteringAssignments(result.assignments, unclustered);
-        totalClustersCreated = applyResult.clustersCreated;
-        totalAtomsAssigned = applyResult.atomsAssigned;
-
-        // 更新成熟簇状态
-        for (const clusterId of (result.mature_cluster_ids || [])) {
-          const cluster = knowledgeStore.getClusterById(clusterId);
-          if (cluster && cluster.status === 'growing') {
-            knowledgeStore.updateCluster(clusterId, { status: 'mature' });
-          }
-        }
-      } else {
-        return { clustersCreated: 0, atomsAssigned: 0, message: result.error || '聚类失败' };
-      }
-    } else {
-      // 分批模式
-      const batches = splitIntoBatches(unclustered);
-      console.log('[Knowledge] Batch clustering:', unclustered.length, 'atoms in', batches.length, 'batches');
-
-      // 通知前端分批开始
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('knowledge:clustering-progress', {
-          currentBatch: 0, totalBatches: batches.length, atomsAssigned: 0,
-          message: `共 ${batches.length} 批，准备开始...`
-        });
-      }
-
-      for (let i = 0; i < batches.length; i++) {
-        // 检查取消
-        if (clusteringAborted) {
-          console.log('[Knowledge] Clustering aborted at batch', i + 1);
-          wasAborted = true;
-          break;
-        }
-
-        const batch = batches[i];
-        // 每批都获取最新的簇列表（前批可能新建了簇）
-        const currentClusters = knowledgeStore.getClusters();
-
-        // 通知前端进度
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('knowledge:clustering-progress', {
-            currentBatch: i + 1, totalBatches: batches.length, atomsAssigned: totalAtomsAssigned,
-            message: `正在聚类第 ${i + 1}/${batches.length} 批（${batch.length} 个原子）...`
-          });
-        }
-
-        const result = await processClusteringBatch(batch, currentClusters, promptTemplate);
-
-        if (result.success) {
-          const applyResult = applyClusteringAssignments(result.assignments, batch);
-          totalClustersCreated += applyResult.clustersCreated;
-          totalAtomsAssigned += applyResult.atomsAssigned;
-
-          // 更新成熟簇状态
-          for (const clusterId of (result.mature_cluster_ids || [])) {
-            const cluster = knowledgeStore.getClusterById(clusterId);
-            if (cluster && cluster.status === 'growing') {
-              knowledgeStore.updateCluster(clusterId, { status: 'mature' });
-            }
-          }
-        } else {
-          failedBatches.push({ batch: i + 1, error: result.error });
-          console.warn('[Knowledge] Batch', i + 1, 'failed:', result.error);
-        }
-
-        // 批间延迟（避免 QPS 限制）
-        if (i < batches.length - 1) {
-          await new Promise(r => setTimeout(r, CLUSTERING_CONFIG.BATCH_DELAY_MS));
-        }
-      }
-    }
-
-    // 合并相似簇 + 清理空簇
-    const mergeResult = knowledgeStore.mergeSimilarClusters();
-    const cleanupResult = knowledgeStore.cleanupEmptyClusters();
-
-    // 合并后再检查 mature 状态
-    for (const cluster of knowledgeStore.getClusters()) {
-      if (cluster.status === 'growing' && cluster.atom_ids.length >= 3) {
-        knowledgeStore.updateCluster(cluster.id, { status: 'mature' });
-      }
-    }
-
-    console.log('[Knowledge] Clustering done:', totalClustersCreated, 'clusters created,',
-      totalAtomsAssigned, 'atoms assigned,', mergeResult.mergeCount, 'merged,',
-      cleanupResult.removed, 'emptied');
-
-    // 通知前端完成
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('knowledge:clusters-updated', {
-        clustersCreated: totalClustersCreated, atomsAssigned: totalAtomsAssigned
-      });
-      mainWindow.webContents.send('knowledge:clustering-progress', {
-        currentBatch: -1, totalBatches: 0, atomsAssigned: totalAtomsAssigned,
-        message: '聚类完成', done: true,
-        clustersCreated: totalClustersCreated, failedBatches: failedBatches.length
-      });
-    }
-
-    const message = wasAborted
-      ? `聚类已取消（已处理 ${totalAtomsAssigned} 个原子）`
-      : failedBatches.length > 0
-        ? `${failedBatches.length} 批失败（${failedBatches.map(f => `第${f.batch}批`).join('、')}），其余已完成`
-        : null;
-
-    return { clustersCreated: totalClustersCreated, atomsAssigned: totalAtomsAssigned, message, cancelled: wasAborted };
-  } catch (e) {
-    console.error('[Knowledge] autoClusterAtoms error:', e);
-    return { clustersCreated: 0, atomsAssigned: 0, message: `聚类出错：${e.message}` };
-  }
-}
-
-// 知识文章合成：从簇中生成文章
-async function generateArticle(clusterId) {
-  try {
-    const cluster = knowledgeStore.getClusterById(clusterId);
-    if (!cluster) return { success: false, error: '簇不存在' };
-
-    const atoms = (cluster.atom_ids || []).map(id => knowledgeStore.getAtomById(id)).filter(Boolean);
-    if (atoms.length === 0) return { success: false, error: '簇内无知识原子' };
-
-    // 检查簇是否已有文章，如有则返回已有文章（避免重复生成）
-    if (cluster.article_id) {
-      const existingArticle = knowledgeStore.getArticleById(cluster.article_id);
-      if (existingArticle) {
-        console.log('[Knowledge] Cluster already has article, returning existing:', existingArticle.title);
-        return { success: true, article: existingArticle, isExisting: true };
-      }
-    }
-
-    const promptPath = path.join(PROMPT_DIR, 'knowledge_article_synthesis.md');
-    let promptTemplate;
-    try {
-      promptTemplate = fs.readFileSync(promptPath, 'utf8');
-    } catch (e) {
-      promptTemplate = `根据以下知识原子合成一篇结构化的Markdown知识文章。
-
-簇名称：{cluster_name}
-领域：{cluster_domain}
-
-知识原子：
-{atoms}
-
-输出严格JSON：
-{"title":"...","content":"# Markdown文章","tags":["..."]}`;
-    }
-
-    const atomsStr = atoms.map(a =>
-      `[${a.id}] [${a.type}] [重要度:${a.importance}] ${a.content}`
-    ).join('\n');
-
-    const prompt = promptTemplate
-      .replace('{cluster_name}', cluster.name)
-      .replace('{cluster_description}', cluster.description || '')
-      .replace('{cluster_domain}', cluster.domain || '通用')
-      .replace('{atoms}', atomsStr);
-
-    const { response } = await callAI({
-      module: 'knowledge_article',
-      category: 'lowvol',
-      messages: [{ role: 'user', content: prompt }],
-      fetchOptions: { temperature: 0.4, max_tokens: 3000 },
-    });
-
-    if (!response.ok) return { success: false, error: 'API调用失败' };
-
-    const data = await response.json();
-    const rawText = data.choices?.[0]?.message?.content || '';
-
-    let parsed;
-    try {
-      const jsonStr = rawText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-      parsed = JSON.parse(jsonStr);
-    } catch (e) {
-      console.error('[Knowledge] Article synthesis parse error:', e);
-      return { success: false, error: 'AI返回格式错误' };
-    }
-
-    if (!parsed.title || !parsed.content) {
-      return { success: false, error: 'AI返回内容不完整' };
-    }
-
-    // 统计来源笔记数
-    const sourceNoteIds = new Set();
-    for (const atom of atoms) {
-      for (const nid of (atom.source_note_ids || [])) sourceNoteIds.add(nid);
-    }
-
-    const article = knowledgeStore.addArticle({
-      cluster_id: clusterId,
-      title: parsed.title,
-      content: parsed.content,
-      tags: parsed.tags || cluster.keywords || [],
-      atom_count: atoms.length,
-      source_note_count: sourceNoteIds.size,
-      version: 1
-    });
-
-    if (!article) return { success: false, error: '文章保存失败' };
-
-    console.log('[Knowledge] Article generated:', article.title);
-
-    // 通知前端
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('knowledge:article-generated', { article });
-    }
-
-    return { success: true, article };
-  } catch (e) {
-    console.error('[Knowledge] generateArticle error:', e);
-    return { success: false, error: e.message };
-  }
 }
 
 // 知识跟随：基于剪贴板意图异步触发 ADP 推荐搜索
@@ -17177,39 +13577,6 @@ ipcMain.handle('knowledge:get-device-fingerprint', async () => {
   return { fingerprint: getDeviceFingerprint() };
 });
 
-ipcMain.handle('optimizer:run', async (_, options = {}) => {
-  try {
-    const module = options.module || 'task_recognition';
-    const badCases = options.badCases || 30;
-    const { spawn } = require('child_process');
-    const apiKey = getAPIConfig().apiKey;
-
-    return new Promise((resolve) => {
-      // 使用 ELECTRON_RUN_AS_NODE=1 让 Electron 以 Node.js 模式运行，避免启动新窗口
-      const nodeBin = process.execPath;
-      const scriptPath = getScriptPath('scripts/prompt_optimizer.js');
-      const proc = spawn(nodeBin, [
-        scriptPath,
-        '--module', module,
-        '--bad-cases', String(badCases)
-      ], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1',
-          DEEPSEEK_API_KEY: apiKey,
-          MEMORA_DATA_DIR: path.join(app.getPath('userData'), 'feedback'),
-          MEMORA_PROMPT_DIR: PROMPT_DIR }
-      });
-
-      let output = '';
-      proc.stdout.on('data', d => { output += d.toString(); console.log('[Optimizer]', d.toString().trim()); });
-      proc.stderr.on('data', d => { output += d.toString(); });
-      proc.on('close', (code) => {
-        resolve({ success: code === 0, output: output.substring(output.length - 2000) });
-      });
-      proc.on('error', (err) => { resolve({ success: false, error: err.message }); });
-    });
-  } catch (error) { return { success: false, error: error.message }; }
-});
-
 // === Phase 3: 用户画像更新建议 ===
 ipcMain.handle('profile:suggestions', async () => {
   try {
@@ -17824,2107 +14191,6 @@ ipcMain.handle('local-files:remove-custom-dir', async (event, { dirPath }) => {
   localFileIndex = null;
   return { success: true, removedCount };
 });
-
-// === v2.3 洞察模块 IPC ===
-
-// 洞察异步任务管理器
-const insightTaskManager = {
-  tasks: new Map(),       // taskType -> { status, taskId, startedAt, result, error }
-  cache: new Map(),       // taskType -> { result, completedAt }
-
-  start(taskType) {
-    const taskId = `insight_${taskType}_${Date.now()}`;
-    const task = { status: 'running', taskId, startedAt: Date.now(), result: null, error: null };
-    this.tasks.set(taskType, task);
-    return taskId;
-  },
-
-  complete(taskType, result) {
-    const task = this.tasks.get(taskType);
-    if (task) {
-      task.status = 'completed';
-      task.result = result;
-    }
-    this.cache.set(taskType, { result, completedAt: Date.now() });
-  },
-
-  fail(taskType, error) {
-    const task = this.tasks.get(taskType);
-    if (task) {
-      task.status = 'failed';
-      task.error = error;
-    }
-  },
-
-  getStatus(taskType) {
-    const task = this.tasks.get(taskType);
-    return task ? { status: task.status, taskId: task.taskId, startedAt: task.startedAt } : { status: 'none' };
-  },
-
-  getCachedResult(taskType) {
-    return this.cache.get(taskType) || null;
-  },
-
-  isRunning(taskType) {
-    const task = this.tasks.get(taskType);
-    return task && task.status === 'running';
-  },
-
-  // 注入缓存数据（用于测试数据或离线数据恢复）
-  injectCache(taskType, result) {
-    this.cache.set(taskType, { result, completedAt: Date.now() });
-    console.log(`[Insight] Cache injected for: ${taskType}`);
-  }
-};
-
-// 获取知识活化推荐（同步接口 — 读取缓存）
-ipcMain.handle('insight:get-activations', async () => {
-  try {
-    if (!authState.isLoggedIn) {
-      return { items: [], error: '需要登录后使用' };
-    }
-    // 优先返回缓存
-    const cached = insightTaskManager.getCachedResult('activations');
-    if (cached) return cached.result;
-    return { items: [] };
-  } catch (err) {
-    return { items: [], error: err.message };
-  }
-});
-
-// 知识活化后台执行逻辑
-async function _runActivationTask() {
-  const userDataPath = app.getPath('userData');
-
-  // 收集最近7天的记忆作为上下文
-  const memoryDataPath = path.join(userDataPath, 'memory', 'memories.json');
-  let recentMemories = [];
-  if (fs.existsSync(memoryDataPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(memoryDataPath, 'utf8'));
-      const sevenDaysAgo = Date.now() - 7 * 86400000;
-      recentMemories = (all.memories || all || []).filter(m => {
-        const ts = new Date(m.created_at || m.createdAt || 0).getTime();
-        return ts > sevenDaysAgo;
-      }).slice(0, 20);
-    } catch (_) {}
-  }
-
-  // 收集知识原子摘要
-  const atomsPath = path.join(userDataPath, 'knowledge', 'atoms.json');
-  let atomsSummary = [];
-  if (fs.existsSync(atomsPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(atomsPath, 'utf8'));
-      atomsSummary = (all.atoms || all || []).slice(0, 30).map(a => ({
-        id: a.id, content: (a.content || '').substring(0, 100), domain: a.domain
-      }));
-    } catch (_) {}
-  }
-
-  // 收集实体图谱
-  const entityPath = path.join(userDataPath, 'memory', 'entity-graph.json');
-  let topEntities = [];
-  if (fs.existsSync(entityPath)) {
-    try {
-      const graph = JSON.parse(fs.readFileSync(entityPath, 'utf8'));
-      const entities = graph.entities || {};
-      topEntities = Object.entries(entities)
-        .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
-        .slice(0, 15)
-        .map(([name, info]) => ({ name, type: info.type, count: info.count }));
-    } catch (_) {}
-  }
-
-  // 调用 ADP
-  const config = getInsightADPConfig('activation');
-  const promptTemplate = loadPromptTemplate('knowledge_activation');
-  const contextStr = JSON.stringify({
-    recentMemories: recentMemories.map(m => ({ content: (m.content || '').substring(0, 200), category: m.category, layer: m.layer })),
-    atoms: atomsSummary,
-    topEntities,
-    userRole: authState.user?.role || '未知'
-  });
-  const result = await callADPForInsight(config, promptTemplate, contextStr, 'knowledge_activation');
-  return { items: result.activations || [], summary: result.summary || '' };
-}
-
-// 知识缺口分析后台执行逻辑
-async function _runGapAnalysisTask() {
-  const userDataPath = app.getPath('userData');
-
-  const entityPath = path.join(userDataPath, 'memory', 'entity-graph.json');
-  let topEntities = [];
-  if (fs.existsSync(entityPath)) {
-    try {
-      const graph = JSON.parse(fs.readFileSync(entityPath, 'utf8'));
-      const entities = graph.entities || {};
-      topEntities = Object.entries(entities)
-        .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
-        .slice(0, 20)
-        .map(([name, info]) => ({ name, type: info.type, count: info.count }));
-    } catch (_) {}
-  }
-
-  const atomsPath = path.join(userDataPath, 'knowledge', 'atoms.json');
-  let atomContents = [];
-  if (fs.existsSync(atomsPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(atomsPath, 'utf8'));
-      atomContents = (all.atoms || all || []).map(a => (a.content || '').substring(0, 100));
-    } catch (_) {}
-  }
-
-  const gaps = topEntities.filter(e => e.count >= 3 && !atomContents.some(c => c.includes(e.name))).map(e => ({
-    entity: e.name,
-    type: e.type,
-    mentionCount: e.count,
-    reason: `"${e.name}" 最近被提及 ${e.count} 次，但知识库中无相关记录`,
-    suggestedActions: [`搜索关于"${e.name}"的资料`, `记录你对"${e.name}"的理解`]
-  }));
-
-  if (gaps.length > 0) {
-    try {
-      const config = getInsightADPConfig('activation');
-      const promptTemplate = loadPromptTemplate('knowledge_activation');
-      const contextStr = JSON.stringify({ gaps: gaps.slice(0, 10), atomCount: atomContents.length, entityCount: topEntities.length });
-      const result = await callADPForInsight(config, promptTemplate, contextStr, 'gap_analysis');
-      return { gaps, suggestions: result.summary || '' };
-    } catch (_) {
-      return { gaps, suggestions: '' };
-    }
-  }
-
-  return { gaps: [], suggestions: '知识库状态良好，未发现明显缺口。' };
-}
-
-// 知识演化后台执行逻辑
-async function _runEvolutionTask() {
-  const userDataPath = app.getPath('userData');
-
-  const articlesPath = path.join(userDataPath, 'knowledge', 'articles');
-  let articles = [];
-  if (fs.existsSync(articlesPath)) {
-    try {
-      const files = fs.readdirSync(articlesPath).filter(f => f.endsWith('.json'));
-      articles = files.slice(0, 10).map(f => {
-        try {
-          const data = JSON.parse(fs.readFileSync(path.join(articlesPath, f), 'utf8'));
-          return { title: data.title || '', created_at: data.created_at || '', cluster_id: data.cluster_id || '' };
-        } catch (_) { return null; }
-      }).filter(Boolean);
-    } catch (_) {}
-  }
-
-  const clustersPath = path.join(userDataPath, 'knowledge', 'clusters.json');
-  let clusters = [];
-  if (fs.existsSync(clustersPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(clustersPath, 'utf8'));
-      clusters = (all.clusters || all || []).slice(0, 15).map(c => ({
-        id: c.id, name: c.name, atomCount: (c.atom_ids || []).length, status: c.status, updated_at: c.updated_at || c.created_at
-      }));
-    } catch (_) {}
-  }
-
-  // 记忆增长趋势
-  const memoryDataPath = path.join(userDataPath, 'memory', 'memories.json');
-  let memoryGrowth = [];
-  if (fs.existsSync(memoryDataPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(memoryDataPath, 'utf8'));
-      const mems = all.memories || all || [];
-      const byDate = {};
-      mems.forEach(m => {
-        const d = (m.created_at || m.createdAt || '').substring(0, 10);
-        byDate[d] = (byDate[d] || 0) + 1;
-      });
-      memoryGrowth = Object.entries(byDate).sort((a, b) => a[0].localeCompare(b[0])).slice(-7).map(([d, c]) => ({ date: d, count: c }));
-    } catch (_) {}
-  }
-
-  const config = getInsightADPConfig('evolution');
-  const promptTemplate = loadPromptTemplate('knowledge_evolution');
-  const contextStr = JSON.stringify({ articles, clusters, memoryGrowth, totalArticles: articles.length, totalClusters: clusters.length });
-  const result = await callADPForInsight(config, promptTemplate, contextStr, 'knowledge_evolution');
-
-  const localEvolutions = [];
-  clusters.filter(c => c.status === 'distilled').forEach(c => {
-    localEvolutions.push({
-      type: 'merge',
-      content: `知识簇"${c.name}"已完成蒸馏，包含 ${c.atomCount} 个知识原子`,
-      detail: `自动合并为知识文章`,
-      timeAgo: formatTimeAgo(c.updated_at),
-      impact: 'medium'
-    });
-  });
-
-  return { items: [...localEvolutions, ...(result.evolutions || [])], trends: result.trends || {} };
-}
-
-// 冲突检测后台执行逻辑
-async function _runConflictDetectionTask() {
-  const userDataPath = app.getPath('userData');
-
-  const memoryDataPath = path.join(userDataPath, 'memory', 'memories.json');
-  const entityPath = path.join(userDataPath, 'memory', 'entity-graph.json');
-
-  let entities = {};
-  let memoriesByEntity = {};
-
-  if (fs.existsSync(entityPath)) {
-    try { entities = JSON.parse(fs.readFileSync(entityPath, 'utf8')).entities || {}; } catch (_) {}
-  }
-
-  if (fs.existsSync(memoryDataPath)) {
-    try {
-      const all = JSON.parse(fs.readFileSync(memoryDataPath, 'utf8'));
-      const mems = all.memories || all || [];
-      Object.keys(entities).forEach(entityName => {
-        memoriesByEntity[entityName] = mems.filter(m =>
-          (m.content || '').includes(entityName)
-        ).slice(0, 10).map(m => ({
-          content: (m.content || '').substring(0, 200),
-          category: m.category,
-          created_at: m.created_at || m.createdAt
-        }));
-      });
-    } catch (_) {}
-  }
-
-  const candidateEntities = Object.entries(entities)
-    .filter(([_, info]) => (info.count || 0) >= 3)
-    .filter(([name]) => (memoriesByEntity[name] || []).length >= 2)
-    .slice(0, 5);
-
-  const allConflicts = [];
-  const config = getInsightADPConfig('conflict');
-
-  for (const [entityName] of candidateEntities) {
-    try {
-      const promptTemplate = loadPromptTemplate('knowledge_conflict_detection');
-      const contextStr = JSON.stringify({
-        entity: entityName,
-        memories: memoriesByEntity[entityName] || []
-      });
-      const result = await callADPForInsight(config, promptTemplate, contextStr, 'conflict_detection');
-      if (result.hasConflict && result.conflicts) {
-        allConflicts.push(...result.conflicts.map(c => ({ ...c, entity: c.entity || entityName })));
-      }
-    } catch (_) { continue; }
-  }
-
-  // 保存到本地
-  const insightDir = path.join(userDataPath, 'insight');
-  if (!fs.existsSync(insightDir)) fs.mkdirSync(insightDir, { recursive: true });
-  fs.writeFileSync(path.join(insightDir, 'conflicts.json'), JSON.stringify({ conflicts: allConflicts, updatedAt: new Date().toISOString() }, null, 2));
-
-  return { items: allConflicts };
-}
-
-// 发起异步任务
-ipcMain.handle('insight:start-task', async (event, { taskType }) => {
-  try {
-    if (!authState.isLoggedIn) {
-      return { success: false, error: '需要登录后使用' };
-    }
-
-    // 如果同类型任务正在运行，返回当前状态
-    if (insightTaskManager.isRunning(taskType)) {
-      return { success: true, taskId: insightTaskManager.getStatus(taskType).taskId, status: 'already_running' };
-    }
-
-    const taskId = insightTaskManager.start(taskType);
-    console.log(`[Insight] Task started: ${taskType} (${taskId})`);
-
-    // 异步执行，不阻塞 IPC 返回
-    setImmediate(async () => {
-      try {
-        let result;
-        switch (taskType) {
-          case 'activations': result = await _runActivationTask(); break;
-          case 'gap_analysis': result = await _runGapAnalysisTask(); break;
-          case 'evolutions': result = await _runEvolutionTask(); break;
-          case 'conflict_detection': result = await _runConflictDetectionTask(); break;
-          default: throw new Error(`Unknown task type: ${taskType}`);
-        }
-
-        insightTaskManager.complete(taskType, result);
-        console.log(`[Insight] Task completed: ${taskType}`);
-
-        // 推送结果到渲染进程
-        try {
-          event.sender.send('insight:task-complete', { taskType, taskId, result, completedAt: Date.now() });
-        } catch (sendErr) {
-          console.warn('[Insight] Failed to send task result:', sendErr.message);
-        }
-      } catch (err) {
-        insightTaskManager.fail(taskType, err.message);
-        console.error(`[Insight] Task failed: ${taskType}`, err.message);
-        try {
-          event.sender.send('insight:task-complete', { taskType, taskId, error: err.message, completedAt: Date.now() });
-        } catch (_) {}
-      }
-    });
-
-    return { success: true, taskId, status: 'started' };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 获取缓存结果
-ipcMain.handle('insight:get-cached-result', async (event, { taskType }) => {
-  const cached = insightTaskManager.getCachedResult(taskType);
-  return cached;
-});
-
-// 注入测试数据到缓存（开发调试用，不调 AI 直接展示）
-ipcMain.handle('insight:inject-test-data', async (event, { taskType, result }) => {
-  try {
-    insightTaskManager.injectCache(taskType, result);
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 获取任务状态
-ipcMain.handle('insight:get-task-status', async (event, { taskType }) => {
-  return insightTaskManager.getStatus(taskType);
-});
-
-// 旧接口兼容：读取缓存结果
-ipcMain.handle('insight:analyze-gaps', async () => {
-  const cached = insightTaskManager.getCachedResult('gap_analysis');
-  if (cached) return cached.result;
-  return { gaps: [], suggestions: '' };
-});
-
-ipcMain.handle('insight:get-evolutions', async () => {
-  const cached = insightTaskManager.getCachedResult('evolutions');
-  if (cached) return cached.result;
-  return { items: [] };
-});
-
-ipcMain.handle('insight:get-conflicts', async () => {
-  try {
-    const userDataPath = app.getPath('userData');
-    const conflictsPath = path.join(userDataPath, 'insight', 'conflicts.json');
-    if (fs.existsSync(conflictsPath)) {
-      const data = JSON.parse(fs.readFileSync(conflictsPath, 'utf8'));
-      return { items: data.conflicts || [] };
-    }
-    return { items: [] };
-  } catch (err) {
-    return { items: [], error: err.message };
-  }
-});
-
-ipcMain.handle('insight:detect-conflicts', async () => {
-  const cached = insightTaskManager.getCachedResult('conflict_detection');
-  if (cached) return cached.result;
-  return { items: [] };
-});
-
-// 解决冲突
-ipcMain.handle('insight:resolve-conflict', async (event, data) => {
-  try {
-    const userDataPath = app.getPath('userData');
-    const conflictsPath = path.join(userDataPath, 'insight', 'conflicts.json');
-    if (fs.existsSync(conflictsPath)) {
-      const file = JSON.parse(fs.readFileSync(conflictsPath, 'utf8'));
-      file.conflicts = (file.conflicts || []).filter(c => c.entity !== data.entity);
-      fs.writeFileSync(conflictsPath, JSON.stringify(file, null, 2));
-    }
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// === v2.5 关系人脉图谱 IPC ===
-
-// 关系人脉数据路径
-// 画像关系文本 → 图谱关系类型映射
-function _mapProfileRelationToType(relation) {
-  if (!relation) return 'colleague';
-  const r = relation.toLowerCase();
-  if (['老板', '领导', '上级', '总监', 'vp', '经理', '主管', 'boss', 'manager', 'director'].some(k => r.includes(k))) return 'leader';
-  if (['下属', '组员', '徒弟', '下级', 'subordinate', 'report'].some(k => r.includes(k))) return 'subordinate';
-  if (['客户', '甲方', '买方', 'customer', 'client'].some(k => r.includes(k))) return 'client';
-  if (['朋友', '同学', '好友', 'friend', 'classmate'].some(k => r.includes(k))) return 'friend';
-  if (['家人', '亲属', '父母', '兄弟', '姐妹', '配偶', 'family'].some(k => r.includes(k))) return 'family';
-  if (['自己', '本人', '我'].some(k => r.includes(k))) return 'self';
-  return 'colleague';
-}
-
-function getRelationshipPath() {
-  const userDataPath = app.getPath('userData');
-  const relPath = path.join(userDataPath, 'relationship');
-  if (!fs.existsSync(relPath)) fs.mkdirSync(relPath, { recursive: true });
-  return relPath;
-}
-
-// 从实体图谱和记忆系统构建人脉数据
-function buildPersonData() {
-  const userDataPath = app.getPath('userData');
-  const persons = [];
-  const relations = [];
-
-  // 1. 从实体图谱提取人物
-  const entityPath = path.join(userDataPath, 'memory', 'entity-graph.json');
-  let entityGraph = {};
-  try {
-    if (fs.existsSync(entityPath)) {
-      const raw = JSON.parse(fs.readFileSync(entityPath, 'utf8'));
-      entityGraph = raw.entities || raw || {};
-    }
-  } catch (_) {}
-
-  // 2. 从记忆中提取人物相关数据
-  const memoriesPath = path.join(userDataPath, 'memory', 'memories.json');
-  let memories = [];
-  try {
-    if (fs.existsSync(memoriesPath)) {
-      memories = JSON.parse(fs.readFileSync(memoriesPath, 'utf8'));
-    }
-  } catch (_) {}
-
-  // 3. 从用户画像获取高频人物
-  const profilePath = path.join(userDataPath, 'profile.json');
-  let profile = {};
-  try {
-    if (fs.existsSync(profilePath)) {
-      profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
-    }
-  } catch (_) {}
-
-  // 4. 从任务中提取人物
-  const dataPath = path.join(userDataPath, 'memora-data.json');
-  let tasks = [];
-  try {
-    if (fs.existsSync(dataPath)) {
-      const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
-      tasks = data.tasks || [];
-    }
-  } catch (_) {}
-
-  // 5. 从笔记中提取人物
-  const notesPath = path.join(userDataPath, 'notebook', 'notes.json');
-  let notes = [];
-  try {
-    if (fs.existsSync(notesPath)) {
-      notes = JSON.parse(fs.readFileSync(notesPath, 'utf8'));
-    }
-  } catch (_) {}
-
-  // 构建人物映射
-  const personMap = {};
-
-  // 从实体图谱提取 type=person 或 count>=3 的实体
-  Object.entries(entityGraph).forEach(([name, info]) => {
-    if (info.type === 'person' || (info.count >= 2 && name.length <= 10 && /^[\u4e00-\u9fff\w\s·.]+$/.test(name))) {
-      personMap[name] = {
-        name,
-        type: info.type === 'person' ? 'person' : 'entity',
-        interactionCount: info.count || 0,
-        lastInteraction: info.lastSeen || null,
-        related: info.related || [],
-        role: '',
-        company: '',
-        projects: [],
-        recentMemories: []
-      };
-    }
-  });
-
-  // 从高频人物补充
-  const userName = profile.user?.name || ''; // 用户本人姓名
-  const frequentPersons = profile.frequent_persons || [];
-  frequentPersons.forEach(p => {
-    if (!personMap[p.name]) {
-      personMap[p.name] = {
-        name: p.name,
-        type: 'person',
-        interactionCount: 0,
-        lastInteraction: null,
-        related: [],
-        role: p.role || '',
-        company: p.company || '',
-        projects: p.projects || [],
-        recentMemories: []
-      };
-    } else {
-      // 补充画像信息
-      personMap[p.name].role = personMap[p.name].role || p.role || '';
-      personMap[p.name].company = personMap[p.name].company || p.company || '';
-      if (p.projects) {
-        p.projects.forEach(pr => {
-          if (!personMap[p.name].projects.includes(pr)) personMap[p.name].projects.push(pr);
-        });
-      }
-    }
-    // 从画像中标记关系类型和是否为"我自己"
-    if (personMap[p.name]) {
-      if (p.relation) personMap[p.name].profileRelation = p.relation;
-      if (userName && p.name === userName) personMap[p.name].isSelf = true;
-    }
-  });
-
-  // 标记用户本人：如果画像中有用户名，且 personMap 中存在同名人物
-  if (userName && personMap[userName]) {
-    personMap[userName].isSelf = true;
-    personMap[userName].type = 'self';
-  }
-
-  // 从记忆中补充交互信息
-  memories.forEach(m => {
-    const content = (m.content || '').toLowerCase();
-    Object.keys(personMap).forEach(name => {
-      if (content.includes(name.toLowerCase())) {
-        personMap[name].interactionCount = (personMap[name].interactionCount || 0) + 1;
-        if (m.createdAt && (!personMap[name].lastInteraction || new Date(m.createdAt) > new Date(personMap[name].lastInteraction))) {
-          personMap[name].lastInteraction = m.createdAt;
-        }
-        if (personMap[name].recentMemories.length < 5) {
-          personMap[name].recentMemories.push({
-            content: m.content,
-            createdAt: m.createdAt,
-            category: m.category
-          });
-        }
-      }
-      // 从记忆的 metadata.person 字段
-      if (m.metadata?.person === name) {
-        personMap[name].interactionCount = (personMap[name].interactionCount || 0) + 1;
-      }
-      // 从记忆的 metadata.project 字段补充项目
-      if (m.metadata?.project && !personMap[name].projects.includes(m.metadata.project)) {
-        if (content.includes(name.toLowerCase())) {
-          personMap[name].projects.push(m.metadata.project);
-        }
-      }
-    });
-  });
-
-  // 从任务中补充项目关联
-  tasks.forEach(t => {
-    const title = (t.title || '').toLowerCase();
-    Object.keys(personMap).forEach(name => {
-      if (title.includes(name.toLowerCase())) {
-        if (t.project && !personMap[name].projects.includes(t.project)) {
-          personMap[name].projects.push(t.project);
-        }
-      }
-    });
-  });
-
-  // 构建关系边：同项目 → 共事关系，同记忆出现 → 协作关系，画像关系 → 精确关系
-  const relMap = {};
-  Object.values(personMap).forEach(p => {
-    // "我自己"跳过同项目同事推断（自己不是自己的同事）
-    if (p.isSelf) return;
-
-    // 同项目 → 共事关系
-    (p.projects || []).forEach(proj => {
-      Object.values(personMap).forEach(other => {
-        if (other.name !== p.name && !other.isSelf && (other.projects || []).includes(proj)) {
-          const key = [p.name, other.name].sort().join('→');
-          if (!relMap[key]) {
-            relMap[key] = { source: p.name, target: other.name, type: 'colleague', strength: 0.5, projects: [] };
-          }
-          if (!relMap[key].projects.includes(proj)) relMap[key].projects.push(proj);
-          relMap[key].strength = Math.min(1, relMap[key].strength + 0.2);
-        }
-      });
-    });
-
-    // 实体图谱关联 → 协作关系
-    (p.related || []).forEach(relName => {
-      if (personMap[relName] && relName !== p.name) {
-        const key = [p.name, relName].sort().join('→');
-        if (!relMap[key]) {
-          relMap[key] = { source: p.name, target: relName, type: 'collaboration', strength: 0.3, projects: [] };
-        }
-        relMap[key].strength = Math.min(1, relMap[key].strength + 0.1);
-      }
-    });
-
-    // 画像中标记的关系 → 精确关系类型
-    if (p.profileRelation && userName && personMap[userName]) {
-      const key = [p.name, userName].sort().join('→');
-      const relationType = _mapProfileRelationToType(p.profileRelation);
-      if (!relMap[key]) {
-        relMap[key] = { source: userName, target: p.name, type: relationType, strength: 0.8, projects: [], label: p.profileRelation };
-      } else {
-        // 画像关系优先级更高，覆盖自动推断的类型
-        relMap[key].type = relationType;
-        relMap[key].label = p.profileRelation;
-        relMap[key].strength = Math.max(relMap[key].strength, 0.8);
-      }
-    }
-  });
-
-  // 转换为数组
-  const personList = Object.values(personMap).sort((a, b) => (b.interactionCount || 0) - (a.interactionCount || 0));
-  const relationList = Object.values(relMap);
-
-  // 统计
-  const now = Date.now();
-  const stats = {
-    total: personList.length,
-    frequent: personList.filter(p => (p.interactionCount || 0) >= 5).length,
-    recent: personList.filter(p => p.lastInteraction && (now - new Date(p.lastInteraction).getTime()) < 7 * 86400000).length,
-    stale: personList.filter(p => !p.lastInteraction || (now - new Date(p.lastInteraction).getTime()) > 30 * 86400000).length
-  };
-
-  // 保存缓存
-  try {
-    const relDir = getRelationshipPath();
-    fs.writeFileSync(path.join(relDir, 'persons.json'), JSON.stringify({ persons: personList, relations: relationList, stats, updatedAt: new Date().toISOString() }, null, 2));
-  } catch (_) {}
-
-  return { persons: personList, relations: relationList, stats };
-}
-
-// 获取所有人脉数据（优先读缓存）
-ipcMain.handle('relationship:get-all', async () => {
-  try {
-    // 先尝试读取缓存
-    const relDir = getRelationshipPath();
-    const cachePath = path.join(relDir, 'persons.json');
-    if (fs.existsSync(cachePath)) {
-      const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-      const age = Date.now() - new Date(cache.updatedAt || 0).getTime();
-      // 缓存 10 分钟内有效
-      if (age < 600000 && cache.persons && cache.persons.length > 0) {
-        return cache;
-      }
-    }
-    // 重新构建
-    return buildPersonData();
-  } catch (err) {
-    return { persons: [], relations: [], stats: { total: 0, frequent: 0, recent: 0, stale: 0 }, error: err.message };
-  }
-});
-
-// AI 分析人脉网络
-ipcMain.handle('relationship:ai-analyze', async (event) => {
-  try {
-    if (!authState.isLoggedIn) {
-      return { error: '需要登录后使用' };
-    }
-
-    // 重新构建（确保最新数据）
-    const data = buildPersonData();
-    
-    if (data.persons.length === 0) {
-      return { ...data, aiAnalysis: { analysis: '暂无人脉数据，请在日常使用中复制或记录包含人名的信息，Memora 会自动积累人脉关系。' } };
-    }
-
-    const stalePersons = data.persons.filter(p => {
-      if (!p.lastInteraction) return true;
-      return (Date.now() - new Date(p.lastInteraction).getTime()) > 30 * 86400000;
-    });
-
-    // 构建 messages 数组（符合 callAI 签名）
-    const systemPrompt = `你是一个人脉关系分析专家。根据用户的人脉数据，分析关系网络并提供洞察。
-
-⚠️ 输出格式：纯 JSON，不要 markdown 代码块，不要解释文字。
-
-请输出 JSON：
-{
-  "analysis": "整体人脉网络分析（2-3句话）",
-  "recommendations": [
-    { "person": "人名", "reason": "推荐原因", "suggestedAction": "建议行动" }
-  ],
-  "staleContactSuggestions": [
-    { "person": "人名", "lastTopic": "上次讨论的话题", "suggestedMessage": "建议的开场白" }
-  ],
-  "networkInsight": "网络洞察（如关键桥接人、孤立节点等）"
-}`;
-
-    const userPrompt = `分析以下人脉数据：
-- 总人数: ${data.stats.total}
-- 高频人物: ${data.stats.frequent}
-- 需联系: ${data.stats.stale}
-- 人物列表: ${data.persons.slice(0, 30).map(p => `${p.name}(${p.interactionCount}次, ${p.role || '未知角色'}${p.company ? ',' + p.company : ''}${p.projects.length ? ',项目:' + p.projects.join('/') : ''})`).join('; ')}
-- 关系列表: ${data.relations.slice(0, 20).map(r => `${r.source}↔${r.target}(${r.type},强度${r.strength.toFixed(1)})`).join('; ')}
-- 长期未联系人: ${stalePersons.map(p => p.name).join(', ') || '无'}`;
-
-    const { response } = await callAI({
-      module: 'relationship_analysis',
-      category: 'lowvol',
-      structured: true,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt }
-      ]
-    });
-
-    // 解析 AI 返回的 JSON
-    let aiResult = null;
-    if (response && response.ok) {
-      try {
-        const respData = await response.json();
-        let content = respData?.choices?.[0]?.message?.content || '';
-        // 兼容 markdown 代码块包裹的 JSON
-        const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-        if (jsonMatch) content = jsonMatch[1];
-        aiResult = JSON.parse(content.trim());
-      } catch (parseErr) {
-        console.warn('[Relationship] AI result parse error:', parseErr.message);
-      }
-    } else {
-      const errText = response ? await response.text().catch(() => '') : 'no response';
-      console.warn('[Relationship] AI API error:', response?.status, errText.substring(0, 200));
-    }
-
-    // 将 AI 建议回填到人物数据
-    if (aiResult?.recommendations) {
-      aiResult.recommendations.forEach(rec => {
-        const person = data.persons.find(p => p.name === rec.person);
-        if (person) person.aiRecommendation = rec.reason + ' → ' + rec.suggestedAction;
-      });
-    }
-    if (aiResult?.staleContactSuggestions) {
-      aiResult.staleContactSuggestions.forEach(sug => {
-        const person = data.persons.find(p => p.name === sug.person);
-        if (person && !person.aiRecommendation) {
-          person.aiRecommendation = `久未联系建议：${sug.suggestedMessage}`;
-        }
-      });
-    }
-
-    // 更新缓存
-    try {
-      const relDir = getRelationshipPath();
-      fs.writeFileSync(path.join(relDir, 'persons.json'), JSON.stringify({ ...data, aiAnalysis: aiResult, updatedAt: new Date().toISOString() }, null, 2));
-    } catch (_) {}
-
-    return data;
-  } catch (err) {
-    console.error('[Relationship] AI analyze error:', err);
-    // 即使 AI 失败，也返回基础数据
-    return buildPersonData();
-  }
-});
-
-// AI 推荐话题
-ipcMain.handle('relationship:ai-suggest', async (event, { personName }) => {
-  try {
-    if (!authState.isLoggedIn) {
-      return { suggestion: '需要登录后使用' };
-    }
-
-    const data = buildPersonData();
-    const person = data.persons.find(p => p.name === personName);
-    if (!person) {
-      return { suggestion: '未找到此人信息' };
-    }
-
-    const relatedRelations = data.relations.filter(r => r.source === personName || r.target === personName);
-    const recentMemories = person.recentMemories || [];
-
-    const systemPrompt2 = '你是一个人脉关系顾问。根据人物信息，推荐下次联系时的话题。输出一段简洁的推荐文字（50-100字），包含：1) 建议的沟通话题 2) 开场白建议。不要输出 JSON，直接输出纯文本。';
-    const userPrompt2 = `人物：${person.name}
-角色：${person.role || '未知'}
-公司：${person.company || '未知'}
-交互次数：${person.interactionCount || 0}
-关联项目：${(person.projects || []).join('、') || '无'}
-相关人脉：${relatedRelations.map(r => (r.source === personName ? r.target : r.source)).join('、') || '无'}
-最近记录：${recentMemories.slice(0, 3).map(m => m.content?.substring(0, 50)).join('；') || '无'}`;
-
-    const { response } = await callAI({
-      module: 'relationship_suggest',
-      category: 'lowvol',
-      structured: false,
-      messages: [
-        { role: 'system', content: systemPrompt2 },
-        { role: 'user', content: userPrompt2 }
-      ]
-    });
-
-    let suggestion = '无法生成推荐';
-    if (response && response.ok) {
-      try {
-        const respData = await response.json();
-        suggestion = respData?.choices?.[0]?.message?.content?.trim() || suggestion;
-      } catch (_) {}
-    }
-
-    return { suggestion };
-  } catch (err) {
-    return { suggestion: 'AI 推荐生成失败: ' + err.message };
-  }
-});
-
-// AI 推测人物关系（结合记忆+画像，走 callAI 自动适配 agent/LLM 模式）
-ipcMain.handle('relationship:ai-infer-relations', async (event) => {
-  try {
-    if (!authState.isLoggedIn) {
-      return { error: '需要登录后使用' };
-    }
-
-    const data = buildPersonData();
-    if (data.persons.length < 2) {
-      return { ...data, inferredRelations: [], message: '人物数量不足，至少需要2个人物才能推测关系' };
-    }
-
-    const profile = loadProfile();
-    const userName = profile.user?.name || '用户';
-
-    // 构建人物摘要（含画像关系信息）
-    const personSummaries = data.persons.slice(0, 30).map(p => {
-      const parts = [p.name];
-      if (p.isSelf) parts.push('是用户本人');
-      if (p.role) parts.push(`角色:${p.role}`);
-      if (p.company) parts.push(`公司:${p.company}`);
-      if (p.profileRelation) parts.push(`与用户关系:${p.profileRelation}`);
-      if (p.projects?.length) parts.push(`项目:${p.projects.join('/')}`);
-      parts.push(`交互${p.interactionCount || 0}次`);
-      return parts.join(',');
-    });
-
-    // 已知关系
-    const knownRelations = data.relations.slice(0, 20).map(r =>
-      `${r.source}↔${r.target}(${r.type}${r.label ? '/' + r.label : ''},强度${r.strength.toFixed(1)})`
-    );
-
-    // 最近记忆中的人物提及
-    const recentMemories = [];
-    data.persons.slice(0, 10).forEach(p => {
-      (p.recentMemories || []).slice(0, 2).forEach(m => {
-        recentMemories.push(`${p.name}: ${m.content?.substring(0, 60)}`);
-      });
-    });
-
-    const systemPrompt = `你是一个人脉关系推理专家。根据用户的人物数据、画像信息和记忆记录，推测人物之间可能的关系。
-
-重要规则：
-1. "${userName}"是用户本人，不应该被当作"同事"，应该标记为"本人"
-2. 用户与其他人的关系应该从画像中获取（如"老板"、"同事"、"客户"等），而不是统称为"同事"
-3. 推测非用户本人之间的人物关系时，考虑：同公司→同事、同项目→协作、角色差异→上下级
-4. 如果信息不足，不要强行推测，标注"未知"
-
-⚠️ 输出格式：纯 JSON，不要 markdown 代码块，不要解释文字。
-
-输出 JSON：
-{
-  "inferredRelations": [
-    {
-      "source": "人物A",
-      "target": "人物B",
-      "type": "关系类型(leader/subordinate/colleague/client/friend/family/self)",
-      "label": "关系标签(如：直属上级、同组同事、甲方客户)",
-      "strength": 0.0-1.0,
-      "confidence": 0.0-1.0,
-      "reason": "推测依据"
-    }
-  ],
-  "selfPerson": "用户本人的姓名（如果在人物列表中）",
-  "insights": ["关于人脉网络的整体洞察（1-3条）"]
-}`;
-
-    const userPrompt = `用户姓名：${userName}
-人物列表（最多30人）：
-${personSummaries.join('\n')}
-
-已知关系：
-${knownRelations.join('\n') || '无'}
-
-最近记忆中的人物提及：
-${recentMemories.slice(0, 15).join('\n') || '无'}
-
-请推测人物之间更精确的关系，特别是：
-1. 标注用户本人（${userName}）与每个人的关系（不要统称"同事"）
-2. 推测非用户本人之间可能存在的上下级、同组等关系
-3. 标记每条推测的置信度`;
-
-    const { response } = await callAI({
-      module: 'relationship_infer',
-      category: 'lowvol',
-      structured: true,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt }
-      ]
-    });
-
-    let inferResult = null;
-    if (response && response.ok) {
-      try {
-        const respData = await response.json();
-        let content = respData?.choices?.[0]?.message?.content || '';
-        // 兼容 markdown 代码块包裹的 JSON
-        const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-        if (jsonMatch) content = jsonMatch[1];
-        inferResult = JSON.parse(content.trim());
-      } catch (parseErr) {
-        console.warn('[Relationship] AI infer parse error:', parseErr.message);
-      }
-    } else {
-      const errText = response ? await response.text().catch(() => '') : 'no response';
-      console.warn('[Relationship] AI infer API error:', response?.status, errText.substring(0, 200));
-    }
-
-    // 将推断结果合并到关系数据
-    if (inferResult?.inferredRelations) {
-      inferResult.inferredRelations.forEach(inf => {
-        const existingRel = data.relations.find(r =>
-          (r.source === inf.source && r.target === inf.target) ||
-          (r.source === inf.target && r.target === inf.source)
-        );
-        if (existingRel) {
-          // 更新已有关系：AI 推断的类型和标签优先
-          if (inf.type && inf.confidence >= 0.7) {
-            existingRel.type = inf.type;
-            existingRel.label = inf.label || inf.type;
-            existingRel.aiInferred = true;
-            existingRel.confidence = inf.confidence;
-            existingRel.reason = inf.reason || '';
-          }
-        } else if (inf.confidence >= 0.5) {
-          // 新增推测关系
-          data.relations.push({
-            source: inf.source,
-            target: inf.target,
-            type: inf.type || 'unknown',
-            strength: inf.strength || 0.3,
-            label: inf.label || inf.type,
-            projects: [],
-            aiInferred: true,
-            confidence: inf.confidence,
-            reason: inf.reason || ''
-          });
-        }
-      });
-    }
-
-    // 标记用户本人
-    if (inferResult?.selfPerson) {
-      const selfPerson = data.persons.find(p => p.name === inferResult.selfPerson);
-      if (selfPerson) selfPerson.isSelf = true;
-    }
-
-    // 保存缓存
-    try {
-      const relDir = getRelationshipPath();
-      fs.writeFileSync(path.join(relDir, 'persons.json'), JSON.stringify({ ...data, aiInferred: true, updatedAt: new Date().toISOString() }, null, 2));
-    } catch (_) {}
-
-    return {
-      ...data,
-      inferredRelations: inferResult?.inferredRelations || [],
-      insights: inferResult?.insights || [],
-      selfPerson: inferResult?.selfPerson || userName
-    };
-  } catch (err) {
-    console.error('[Relationship] AI infer error:', err);
-    return buildPersonData();
-  }
-});
-
-// v2.7: 导入文本 → AI 提取人物和关系
-ipcMain.handle('relationship:import-text', async (event, { text }) => {
-  try {
-    if (!text || text.trim().length < 10) {
-      return { success: false, error: '文本过短，请输入至少10个字符' };
-    }
-    if (text.length > 5000) {
-      text = text.substring(0, 5000);
-    }
-
-    // 读取 Prompt 模板
-    const promptPath = path.join(__dirname, 'prompts', 'relationship-extract.md');
-    let systemPrompt = '';
-    try {
-      systemPrompt = fs.readFileSync(promptPath, 'utf8');
-    } catch (e) {
-      console.error('[Relationship] Failed to read extract prompt:', e);
-      return { success: false, error: '系统 Prompt 加载失败' };
-    }
-
-    // 注入用户姓名
-    const profile = loadProfile();
-    const userName = profile.user?.name || '用户';
-    systemPrompt = systemPrompt.replace('{{userName}}', userName);
-
-    const { response } = await callAI({
-      module: 'relationship_extract',
-      category: 'lowvol',
-      structured: true,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: text }
-      ]
-    });
-
-    if (!response || !response.ok) {
-      const errText = response ? await response.text().catch(() => '') : 'no response';
-      console.warn('[Relationship] Extract API error:', response?.status, errText.substring(0, 200));
-      return { success: false, error: 'AI 解析失败，请重试' };
-    }
-
-    const data = await response.json();
-    let content = data?.choices?.[0]?.message?.content || '';
-    // 兼容 markdown 代码块包裹的 JSON
-    const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jsonMatch) content = jsonMatch[1];
-
-    let extractResult;
-    try {
-      extractResult = JSON.parse(content.trim());
-    } catch (parseErr) {
-      console.warn('[Relationship] Extract JSON parse error:', parseErr.message, content.substring(0, 200));
-      return { success: false, error: 'AI 返回格式错误，请重试' };
-    }
-
-    incrementAICallCount();
-
-    const persons = (extractResult.persons || []).map(p => ({
-      name: p.name,
-      role: p.role || '',
-      company: p.company || '',
-      department: p.department || '',
-      projects: p.projects || [],
-      relation_to_user: p.relation_to_user || null,
-      interactionCount: 1,
-      recentMemories: [],
-      isSelf: false
-    }));
-
-    const relations = (extractResult.relations || []).map(r => ({
-      source: r.source,
-      target: r.target,
-      type: r.type || 'collaboration',
-      label: r.label || '',
-      strength: r.strength || 0.5,
-      confidence: r.confidence || 0.7,
-      aiInferred: false
-    }));
-
-    return { success: true, persons, relations };
-  } catch (err) {
-    console.error('[Relationship] Import text error:', err);
-    return { success: false, error: err.message || '解析失败' };
-  }
-});
-
-// v2.7: 合并导入的人物和关系到图谱
-ipcMain.handle('relationship:merge-imported', async (event, { persons, relations }) => {
-  try {
-    const relDir = getRelationshipPath();
-    const existingPath = path.join(relDir, 'persons.json');
-    let existingData = { persons: [], relations: [] };
-    if (fs.existsSync(existingPath)) {
-      try {
-        existingData = JSON.parse(fs.readFileSync(existingPath, 'utf8'));
-      } catch (_) {}
-    }
-
-    // 合并人物（去重规则：同名合并，角色/公司取非空值）
-    const personMap = {};
-    existingData.persons.forEach(p => { personMap[p.name] = p; });
-    persons.forEach(p => {
-      const key = p.name.trim();
-      if (personMap[key]) {
-        // 合并：补充空字段
-        if (p.role && !personMap[key].role) personMap[key].role = p.role;
-        if (p.company && !personMap[key].company) personMap[key].company = p.company;
-        if (p.department && !personMap[key].department) personMap[key].department = p.department;
-        if (p.relation_to_user && !personMap[key].profileRelation) personMap[key].profileRelation = p.relation_to_user;
-        // 并集合并项目
-        const existingProjects = personMap[key].projects || [];
-        const newProjects = p.projects || [];
-        const projectSet = new Set([...existingProjects, ...newProjects]);
-        personMap[key].projects = [...projectSet];
-        personMap[key].interactionCount = (personMap[key].interactionCount || 0) + 1;
-      } else {
-        personMap[key] = {
-          ...p,
-          name: key,
-          interactionCount: p.interactionCount || 1,
-          projects: p.projects || [],
-          recentMemories: [],
-          isSelf: false
-        };
-      }
-    });
-
-    // 合并关系（去重：source+target 相同则取 strength 更高的）
-    const relMap = {};
-    existingData.relations.forEach(r => {
-      const key = [r.source, r.target].sort().join('→');
-      relMap[key] = r;
-    });
-    relations.forEach(r => {
-      const key = [r.source, r.target].sort().join('→');
-      if (relMap[key]) {
-        if ((r.strength || 0) > (relMap[key].strength || 0)) {
-          relMap[key] = r; // 更高置信度的覆盖
-        }
-      } else {
-        relMap[key] = r;
-      }
-    });
-
-    // 写回文件
-    existingData.persons = Object.values(personMap);
-    existingData.relations = Object.values(relMap);
-    existingData.updatedAt = new Date().toISOString();
-
-    // 重建统计
-    const stats = {
-      total: existingData.persons.length,
-      frequent: existingData.persons.filter(p => (p.interactionCount || 0) >= 5).length,
-      recent: existingData.persons.filter(p => {
-        if (!p.lastInteraction) return false;
-        return (Date.now() - new Date(p.lastInteraction).getTime()) < 7 * 86400000;
-      }).length,
-      stale: existingData.persons.filter(p => {
-        if (!p.lastInteraction) return true;
-        return (Date.now() - new Date(p.lastInteraction).getTime()) > 30 * 86400000;
-      }).length,
-    };
-    existingData.stats = stats;
-
-    fs.writeFileSync(existingPath, JSON.stringify(existingData, null, 2));
-
-    return { success: true, merged: { persons: Object.keys(personMap).length, relations: Object.keys(relMap).length }, data: existingData };
-  } catch (err) {
-    console.error('[Relationship] Merge imported error:', err);
-    return { success: false, error: err.message };
-  }
-});
-
-// 清空人脉图谱数据
-ipcMain.handle('relationship:clear', async () => {
-  try {
-    const relDir = getRelationshipPath();
-    const cachePath = path.join(relDir, 'persons.json');
-    if (fs.existsSync(cachePath)) {
-      fs.unlinkSync(cachePath);
-    }
-    return { success: true };
-  } catch (err) {
-    console.error('[Relationship] Clear error:', err);
-    return { success: false, error: err.message };
-  }
-});
-
-// === v2.3 多模态知识库 IPC ===
-
-// 多模态存储路径
-function getMultimodalPath() {
-  const userDataPath = app.getPath('userData');
-  const mmPath = path.join(userDataPath, 'multimodal');
-  if (!fs.existsSync(mmPath)) fs.mkdirSync(mmPath, { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'assets'))) fs.mkdirSync(path.join(mmPath, 'assets'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'assets', 'images'))) fs.mkdirSync(path.join(mmPath, 'assets', 'images'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'assets', 'audio'))) fs.mkdirSync(path.join(mmPath, 'assets', 'audio'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'assets', 'video'))) fs.mkdirSync(path.join(mmPath, 'assets', 'video'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'assets', 'documents'))) fs.mkdirSync(path.join(mmPath, 'assets', 'documents'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'transcripts'))) fs.mkdirSync(path.join(mmPath, 'transcripts'), { recursive: true });
-  if (!fs.existsSync(path.join(mmPath, 'books'))) fs.mkdirSync(path.join(mmPath, 'books'), { recursive: true });
-  return mmPath;
-}
-
-function loadMultimodalIndex() {
-  const mmPath = getMultimodalPath();
-  const indexPath = path.join(mmPath, 'index.json');
-  if (fs.existsSync(indexPath)) {
-    try {
-      return JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-    } catch (_) {}
-  }
-  return { version: 1, assets: [], books: [] };
-}
-
-function saveMultimodalIndex(data) {
-  const mmPath = getMultimodalPath();
-  fs.writeFileSync(path.join(mmPath, 'index.json'), JSON.stringify(data, null, 2));
-}
-
-// 导入多模态文件
-ipcMain.handle('multimodal:import', async (event, options) => {
-  try {
-    const mmPath = getMultimodalPath();
-    const srcPath = options.filePath;
-    if (!fs.existsSync(srcPath)) return { success: false, error: '文件不存在' };
-
-    const ext = path.extname(srcPath).toLowerCase();
-    const typeMap = {
-      '.jpg': 'image', '.jpeg': 'image', '.png': 'image', '.gif': 'image', '.webp': 'image', '.bmp': 'image', '.svg': 'image',
-      '.mp3': 'audio', '.wav': 'audio', '.m4a': 'audio', '.aac': 'audio', '.ogg': 'audio', '.flac': 'audio',
-      '.mp4': 'video', '.mov': 'video', '.avi': 'video', '.mkv': 'video', '.webm': 'video',
-      '.pdf': 'document', '.doc': 'document', '.docx': 'document', '.ppt': 'document', '.pptx': 'document', '.xls': 'document', '.xlsx': 'document', '.txt': 'document', '.md': 'document', '.csv': 'document'
-    };
-    const assetType = options.type || typeMap[ext] || 'document';
-    const subDir = assetType === 'image' ? 'images' : assetType === 'audio' ? 'audio' : assetType === 'video' ? 'video' : 'documents';
-
-    const fileName = `mm_${Date.now()}_${Math.random().toString(36).substr(2, 6)}${ext}`;
-    const destDir = path.join(mmPath, 'assets', subDir);
-    if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
-    const destPath = path.join(destDir, fileName);
-
-    fs.copyFileSync(srcPath, destPath);
-    const stats = fs.statSync(destPath);
-
-    const index = loadMultimodalIndex();
-    const asset = {
-      id: `mm_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      type: assetType,
-      title: options.title || path.basename(srcPath, ext),
-      description: '',
-      filePath: `assets/${subDir}/${fileName}`,
-      fileName: path.basename(srcPath),
-      fileSize: stats.size,
-      mimeType: options.mimeType || `application/octet-stream`,
-      thumbnailPath: null,
-      ocrText: null,
-      transcript: null,
-      transcriptPath: null,
-      duration: null,
-      pageCount: null,
-      atomIds: [],
-      clusterIds: [],
-      entityNames: [],
-      tags: options.tags || [],
-      source: options.source || 'import',
-      sourceDetail: options.sourceDetail || '',
-      url: options.url || '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      processingStatus: 'pending'
-    };
-
-    index.assets.unshift(asset);
-    saveMultimodalIndex(index);
-    return { success: true, asset };
-  } catch (err) {
-    console.error('[Multimodal] Import error:', err.message);
-    return { success: false, error: err.message };
-  }
-});
-
-// 保存 URL
-ipcMain.handle('multimodal:save-url', async (event, options) => {
-  try {
-    const index = loadMultimodalIndex();
-    const asset = {
-      id: `mm_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      type: 'url',
-      title: options.title || options.url,
-      description: options.description || '',
-      filePath: '',
-      fileName: '',
-      fileSize: 0,
-      mimeType: 'text/html',
-      thumbnailPath: null,
-      ocrText: null,
-      transcript: null,
-      transcriptPath: null,
-      url: options.url,
-      atomIds: [],
-      clusterIds: [],
-      entityNames: [],
-      tags: options.tags || [],
-      source: 'url',
-      sourceDetail: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      processingStatus: 'completed'
-    };
-
-    index.assets.unshift(asset);
-    saveMultimodalIndex(index);
-    return { success: true, asset };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 保存腾讯会议转译
-ipcMain.handle('multimodal:save-meeting', async (event, options) => {
-  try {
-    const mmPath = getMultimodalPath();
-    const index = loadMultimodalIndex();
-
-    // 保存转写文本
-    const transcriptFileName = `meeting_${Date.now()}.txt`;
-    const transcriptPath = path.join(mmPath, 'transcripts', transcriptFileName);
-    fs.writeFileSync(transcriptPath, options.transcript || '', 'utf8');
-
-    const asset = {
-      id: `mm_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      type: 'meeting',
-      title: options.title || `腾讯会议 ${new Date().toLocaleDateString('zh-CN')}`,
-      description: options.description || '腾讯会议录屏及转译文本',
-      filePath: '',
-      fileName: '',
-      fileSize: (options.transcript || '').length,
-      mimeType: 'text/plain',
-      thumbnailPath: null,
-      ocrText: null,
-      transcript: (options.transcript || '').substring(0, 5000),
-      transcriptPath: `transcripts/${transcriptFileName}`,
-      duration: options.duration || null,
-      meetingUrl: options.meetingUrl || '',
-      atomIds: [],
-      clusterIds: [],
-      entityNames: [],
-      tags: options.tags || ['腾讯会议'],
-      source: 'meeting',
-      sourceDetail: options.meetingId || '',
-      url: options.meetingUrl || '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      processingStatus: 'completed'
-    };
-
-    index.assets.unshift(asset);
-    saveMultimodalIndex(index);
-    return { success: true, asset };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 列表查询
-ipcMain.handle('multimodal:list', async (event, options) => {
-  try {
-    const index = loadMultimodalIndex();
-    let assets = [...index.assets];
-
-    if (options?.type && options.type !== 'all') {
-      assets = assets.filter(a => a.type === options.type);
-    }
-    if (options?.keyword) {
-      const q = options.keyword.toLowerCase();
-      assets = assets.filter(a =>
-        (a.title || '').toLowerCase().includes(q) ||
-        (a.description || '').toLowerCase().includes(q) ||
-        (a.ocrText || '').toLowerCase().includes(q) ||
-        (a.transcript || '').toLowerCase().includes(q) ||
-        (a.tags || []).some(t => t.toLowerCase().includes(q))
-      );
-    }
-
-    const page = options?.page || 1;
-    const pageSize = options?.pageSize || 20;
-    const start = (page - 1) * pageSize;
-    const paginated = assets.slice(start, start + pageSize);
-
-    return { assets: paginated, total: assets.length, page, pageSize };
-  } catch (err) {
-    return { assets: [], total: 0, error: err.message };
-  }
-});
-
-// 获取详情
-ipcMain.handle('multimodal:get', async (event, id) => {
-  try {
-    const index = loadMultimodalIndex();
-    const asset = index.assets.find(a => a.id === id);
-    if (!asset) return { asset: null, error: '未找到' };
-
-    // 读取完整转写文本
-    if (asset.transcriptPath) {
-      const mmPath = getMultimodalPath();
-      const fullPath = path.join(mmPath, asset.transcriptPath);
-      if (fs.existsSync(fullPath)) {
-        asset.transcript = fs.readFileSync(fullPath, 'utf8');
-      }
-    }
-
-    return { asset };
-  } catch (err) {
-    return { asset: null, error: err.message };
-  }
-});
-
-// 删除资产
-ipcMain.handle('multimodal:delete', async (event, id) => {
-  try {
-    const mmPath = getMultimodalPath();
-    const index = loadMultimodalIndex();
-    const asset = index.assets.find(a => a.id === id);
-    if (!asset) return { success: false, error: '未找到' };
-
-    // 删除文件
-    if (asset.filePath) {
-      const fullPath = path.join(mmPath, asset.filePath);
-      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
-    }
-    if (asset.transcriptPath) {
-      const fullPath = path.join(mmPath, asset.transcriptPath);
-      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
-    }
-
-    index.assets = index.assets.filter(a => a.id !== id);
-    saveMultimodalIndex(index);
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 更新元数据
-ipcMain.handle('multimodal:update', async (event, id, updates) => {
-  try {
-    const index = loadMultimodalIndex();
-    const asset = index.assets.find(a => a.id === id);
-    if (!asset) return { success: false, error: '未找到' };
-
-    if (updates.title !== undefined) asset.title = updates.title;
-    if (updates.tags !== undefined) asset.tags = updates.tags;
-    if (updates.description !== undefined) asset.description = updates.description;
-    asset.updatedAt = new Date().toISOString();
-
-    saveMultimodalIndex(index);
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 统计
-ipcMain.handle('multimodal:stats', async () => {
-  try {
-    const index = loadMultimodalIndex();
-    const assets = index.assets;
-    return {
-      total: assets.length,
-      byType: {
-        image: assets.filter(a => a.type === 'image').length,
-        audio: assets.filter(a => a.type === 'audio').length,
-        video: assets.filter(a => a.type === 'video').length,
-        document: assets.filter(a => a.type === 'document').length,
-        url: assets.filter(a => a.type === 'url').length,
-        meeting: assets.filter(a => a.type === 'meeting').length
-      },
-      totalSize: assets.reduce((sum, a) => sum + (a.fileSize || 0), 0),
-      bookCount: (index.books || []).length
-    };
-  } catch (err) {
-    return { total: 0, byType: {}, totalSize: 0, bookCount: 0 };
-  }
-});
-
-// AI 处理资产（OCR/转写/摘要）
-ipcMain.handle('multimodal:process', async (event, id) => {
-  try {
-    if (!authState.isLoggedIn) return { success: false, error: '需要登录后使用 AI 处理' };
-
-    const mmPath = getMultimodalPath();
-    const index = loadMultimodalIndex();
-    const asset = index.assets.find(a => a.id === id);
-    if (!asset) return { success: false, error: '未找到' };
-
-    asset.processingStatus = 'processing';
-    saveMultimodalIndex(index);
-
-    // 准备上下文（包含更丰富的资产信息）
-    const assetInfo = {
-      type: asset.type,
-      title: asset.title || asset.original_name || '',
-      originalName: asset.original_name || '',
-      description: asset.description || '',
-      url: asset.url || '',
-      tags: asset.tags || [],
-      transcript: (asset.transcript || '').substring(0, 3000),
-      ocrText: asset.ocrText || '',
-      fileSize: asset.file_size || 0,
-      createdAt: asset.created_at || ''
-    };
-    // 尽量提取更多文本内容
-    let textContent = '';
-    if (asset.type === 'url') {
-      textContent = asset.url || asset.description || '';
-    } else if (asset.type === 'meeting') {
-      textContent = asset.transcript || asset.description || '';
-    } else if (asset.type === 'image') {
-      textContent = asset.ocrText || asset.description || '';
-    } else {
-      textContent = asset.transcript || asset.ocrText || asset.description || '';
-    }
-    assetInfo.textContent = textContent.substring(0, 3000);
-    contextStr = JSON.stringify(assetInfo);
-
-    // 调用 ADP 处理
-    const config = await getInsightADPConfig('activation');
-    const processPrompt = `你是一个多模态知识处理助手。对以下资产进行分析，返回 JSON：
-{
-  "title": "更精确的标题",
-  "description": "200字以内的摘要描述",
-  "tags": ["标签1", "标签2"],
-  "entities": ["实体1", "实体2"],
-  "keyPoints": ["要点1", "要点2"]
-}
-
-资产信息：
-${contextStr}`;
-
-    const result = await callADPForInsight(config, processPrompt, contextStr, 'multimodal_process');
-
-    let updated = false;
-    if (result.title && result.title !== asset.title) { asset.title = result.title; updated = true; }
-    if (result.description) { asset.description = result.description; updated = true; }
-    if (result.tags && Array.isArray(result.tags)) { asset.tags = result.tags; updated = true; }
-    if (result.entities) asset.entityNames = result.entities;
-    asset.processingStatus = 'completed';
-    asset.updatedAt = new Date().toISOString();
-    saveMultimodalIndex(index);
-
-    return { success: true, asset, updated };
-  } catch (err) {
-    // 标记失败
-    try {
-      const index = loadMultimodalIndex();
-      const asset = index.assets.find(a => a.id === id);
-      if (asset) {
-        asset.processingStatus = 'failed';
-        saveMultimodalIndex(index);
-      }
-    } catch (_) {}
-    return { success: false, error: err.message };
-  }
-});
-
-// 生成知识书本
-ipcMain.handle('multimodal:generate-book', async (event, options) => {
-  try {
-    if (!authState.isLoggedIn) return { success: false, error: '需要登录后使用' };
-
-    const index = loadMultimodalIndex();
-    const assets = index.assets;
-    const knowledgeAtoms = knowledgeStore ? knowledgeStore.atoms : [];
-    const clusters = knowledgeStore ? knowledgeStore.clusters : [];
-
-    // 构建知识概要（包含实际内容）
-    const summary = {
-      totalAssets: assets.length,
-      assetTypes: {},
-      totalAtoms: knowledgeAtoms.length,
-      totalClusters: clusters.length,
-      recentAssets: assets.slice(0, 15).map(a => ({
-        type: a.type,
-        title: a.title || a.original_name || '',
-        description: a.description || '',
-        tags: a.tags || []
-      })),
-      // 包含知识原子实际内容（最多 20 条，每条截取 200 字）
-      atomContents: knowledgeAtoms.slice(0, 20).map(a => ({
-        content: (a.content || '').substring(0, 200),
-        domain: a.domain || '未分类',
-        type: a.type || 'fact'
-      })),
-      // 包含知识簇信息
-      clusterInfo: clusters.slice(0, 10).map(c => ({
-        name: c.name,
-        atomCount: (c.atom_ids || []).length,
-        status: c.status
-      })),
-      topDomains: {},
-      topEntities: []
-    };
-
-    assets.forEach(a => { summary.assetTypes[a.type] = (summary.assetTypes[a.type] || 0) + 1; });
-    knowledgeAtoms.forEach(a => { const d = a.domain || '未分类'; summary.topDomains[d] = (summary.topDomains[d] || 0) + 1; });
-
-    if (memoryStore?.entityGraph) {
-      summary.topEntities = Object.entries(memoryStore.entityGraph)
-        .sort((a, b) => (b[1].count || 0) - (a[1].count || 0))
-        .slice(0, 20)
-        .map(([name, info]) => ({ name, type: info.type, count: info.count }));
-    }
-
-    // 调用 LLM 生成知识书本大纲（v2.4: 统一走 callAI，保证 JSON 格式）
-    const bookPrompt = `你是一个知识体系整理专家。根据用户的知识库数据，生成一本结构化的知识书本。
-
-⚠️ **title 命名规则（非常重要）**：
-- 标题必须反映知识库的实际内容领域，不要用泛泛的"我的知识体系"
-- 格式示例："AI与云计算知识体系"、"产品设计与用户体验知识库"、"金融科技与合规知识体系"
-- 根据知识库中占比最高的领域来命名
-- 如果知识库覆盖多个领域，取 TOP 2-3 个领域组合命名
-
-返回 JSON：
-{
-  "title": "根据内容生成的具体标题（不要用'我的知识体系'这种泛泛名称）",
-  "chapters": [
-    {
-      "title": "第一章：领域名",
-      "summary": "本章概要（50-100字）",
-      "sections": [
-        { "title": "1.1 小节名", "content": "该小节的核心知识点描述（100-200字，要有实质内容）" }
-      ]
-    }
-  ],
-  "generatedAt": "生成时间"
-}
-
-知识库数据：
-${JSON.stringify(summary)}`;
-
-    const config = getInsightADPConfig('activation');
-    const result = await callADPForInsight(config, bookPrompt, JSON.stringify(summary), 'book_generation');
-
-    console.log('[Multimodal] Generate book AI raw result:', JSON.stringify(result).substring(0, 500));
-
-    console.log('[Multimodal] Generate book AI result:', {
-      hasTitle: !!result.title,
-      hasChapters: !!(result.chapters && result.chapters.length),
-      chaptersCount: result.chapters?.length || 0,
-      resultKeys: Object.keys(result || {})
-    });
-
-    // 智能默认标题：如果 AI 没有返回好标题，基于知识库内容生成
-    let bookTitle = result.title;
-    if (!bookTitle || bookTitle === '我的知识体系' || bookTitle === '未命名') {
-      // 根据知识库域名生成默认标题
-      const topDomains = Object.entries(summary.topDomains || {}).sort((a, b) => b[1] - a[1]);
-      const topDomainNames = topDomains.slice(0, 2).map(d => d[0]).filter(d => d !== '未分类');
-      if (topDomainNames.length > 0) {
-        bookTitle = `${topDomainNames.join('与')}知识体系`;
-      } else {
-        const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
-        bookTitle = `知识体系 ${date}`;
-      }
-    }
-
-    const book = {
-      id: `book_${Date.now()}`,
-      title: bookTitle || '我的知识体系',
-      chapters: result.chapters || [],
-      generatedAt: new Date().toISOString(),
-      assetCount: assets.length,
-      atomCount: knowledgeAtoms.length,
-      clusterCount: clusters.length
-    };
-
-    // 保存书本
-    const mmPath = getMultimodalPath();
-    const bookFileName = `book_${Date.now()}.json`;
-    fs.writeFileSync(path.join(mmPath, 'books', bookFileName), JSON.stringify(book, null, 2));
-
-    if (!index.books) index.books = [];
-    index.books.unshift({ id: book.id, title: book.title, generatedAt: book.generatedAt, fileName: bookFileName });
-    saveMultimodalIndex(index);
-
-    return { success: true, book };
-  } catch (err) {
-    console.error('[Multimodal] Generate book error:', err.message);
-    return { success: false, error: err.message };
-  }
-});
-
-// 获取知识书本列表
-ipcMain.handle('multimodal:get-books', async () => {
-  try {
-    const index = loadMultimodalIndex();
-    const mmPath = getMultimodalPath();
-    const books = (index.books || []).map(b => {
-      try {
-        const fullPath = path.join(mmPath, 'books', b.fileName);
-        if (fs.existsSync(fullPath)) {
-          const bookData = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
-          console.log('[Multimodal] get-books: loaded', b.id, 'chapters:', bookData.chapters?.length || 0);
-          return bookData;
-        } else {
-          console.warn('[Multimodal] get-books: file not found:', fullPath);
-        }
-      } catch (e) {
-        console.warn('[Multimodal] get-books: parse error for', b.id, e.message);
-      }
-      return b;
-    });
-    return { books };
-  } catch (err) {
-    return { books: [], error: err.message };
-  }
-});
-
-// 打开文件
-ipcMain.handle('multimodal:open-file', async (event, id) => {
-  try {
-    const mmPath = getMultimodalPath();
-    const index = loadMultimodalIndex();
-    const asset = index.assets.find(a => a.id === id);
-    if (!asset || !asset.filePath) return { success: false, error: '无文件路径' };
-
-    const fullPath = path.join(mmPath, asset.filePath);
-    if (!fs.existsSync(fullPath)) return { success: false, error: '文件不存在' };
-
-    shell.openPath(fullPath);
-    return { success: true };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
-// 选择文件对话框
-ipcMain.handle('multimodal:pick-files', async () => {
-  try {
-    const result = await dialog.showOpenDialog({
-      properties: ['openFile', 'multiSelections'],
-      filters: [
-        { name: '支持的文件', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'pdf', 'docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls', 'txt', 'md', 'csv'] },
-        { name: '所有文件', extensions: ['*'] }
-      ]
-    });
-    if (result.canceled) return { files: [] };
-    return { files: result.filePaths };
-  } catch (err) {
-    return { files: [], error: err.message };
-  }
-});
-
-// 拖拽导入：从 Buffer 导入文件
-ipcMain.handle('multimodal:import-buffer', async (event, options) => {
-  try {
-    const mmPath = getMultimodalPath();
-    const fileName = options.name || `file_${Date.now()}`;
-    const ext = path.extname(fileName).toLowerCase();
-    const baseName = path.basename(fileName, ext);
-
-    // 确定资产类型
-    let assetType = 'document';
-    if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg'].includes(ext)) assetType = 'image';
-    else if (['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'].includes(ext)) assetType = 'audio';
-    else if (['.mp4', '.mov', '.avi', '.mkv', '.webm'].includes(ext)) assetType = 'video';
-
-    // 保存文件到对应目录
-    const subDir = assetType === 'image' ? 'images' : assetType === 'audio' ? 'audio' : assetType === 'video' ? 'video' : 'documents';
-    const destDir = path.join(mmPath, 'assets', subDir);
-    if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
-
-    const destFileName = `${Date.now()}_${fileName}`;
-    const destPath = path.join(destDir, destFileName);
-
-    // 写入 buffer（支持 ArrayBuffer / Uint8Array / 普通数组）
-    let buffer;
-    if (options.buffer instanceof ArrayBuffer) {
-      buffer = Buffer.from(options.buffer);
-    } else if (ArrayBuffer.isView(options.buffer)) {
-      buffer = Buffer.from(options.buffer.buffer, options.buffer.byteOffset, options.buffer.byteLength);
-    } else if (Array.isArray(options.buffer)) {
-      buffer = Buffer.from(options.buffer);
-    } else {
-      buffer = Buffer.from(options.buffer);
-    }
-    fs.writeFileSync(destPath, buffer);
-
-    const stats = fs.statSync(destPath);
-    const relativePath = path.relative(mmPath, destPath);
-
-    // 更新索引
-    const index = loadMultimodalIndex();
-    const asset = {
-      id: `mm_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      type: assetType,
-      title: baseName,
-      filePath: relativePath,
-      fileSize: stats.size,
-      mimeType: options.type || '',
-      tags: [],
-      entities: [],
-      processingStatus: 'pending',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    if (!index.assets) index.assets = [];
-    index.assets.unshift(asset);
-    saveMultimodalIndex(index);
-
-    return { success: true, asset };
-  } catch (err) {
-    console.error('[Multimodal] Import buffer error:', err.message);
-    return { success: false, error: err.message };
-  }
-});
-
-// === v2.3 洞察辅助函数（原有） ===
-
-function getInsightADPConfig(type) {
-  const adpUrl = normalizeADPUrl(getSetting('adp_url') || (remoteConfig?.adp?.url) || 'https://wss.lke.cloud.tencent.com/adp/v2/chat');
-
-  let appKey;
-  switch (type) {
-    case 'activation':
-      appKey = getSetting('adp_activation_app_key') || (remoteConfig?.adp?.activation_app_key) || DEFAULT_ADP_ACTIVATION_APP_KEY;
-      break;
-    case 'evolution':
-      appKey = getSetting('adp_evolution_app_key') || (remoteConfig?.adp?.evolution_app_key) || DEFAULT_ADP_EVOLUTION_APP_KEY;
-      break;
-    case 'conflict':
-      appKey = getSetting('adp_conflict_app_key') || (remoteConfig?.adp?.conflict_app_key) || DEFAULT_ADP_CONFLICT_APP_KEY;
-      break;
-    default:
-      appKey = DEFAULT_ADP_KNOWLEDGE_APP_KEY;
-  }
-
-  return { appKey: appKey.trim(), url: adpUrl };
-}
-
-// 加载 Prompt 模板
-function loadPromptTemplate(name) {
-  const promptPath = path.join(__dirname, 'prompts', `${name}.md`);
-  if (fs.existsSync(promptPath)) {
-    return fs.readFileSync(promptPath, 'utf8');
-  }
-  return '';
-}
-
-// 调用 ADP 进行洞察分析（非流式，同步等待结果）
-// v2.3: LLM 模式下自动切换为 LLM 调用
-// v2.4: Agent 模式下也走 LLM（洞察分析需要结构化 JSON，ADP 智能体无法保证 JSON 格式）
-async function callADPForInsight(config, promptTemplate, contextStr, module) {
-  // v2.4: LLM 和 Agent 模式都走 LLM（结构化 JSON 输出必须走 LLM）
-  const mode = getGlobalAIMode();
-  // cc / llm / agent 模式都走 LLM（结构化 JSON 输出必须走 LLM）
-  if (mode === 'llm' || mode === 'agent' || mode === 'cc') {
-    return await _callLLMForInsight(promptTemplate, contextStr, module);
-  }
-
-  const https = require('https');
-  const http = require('http');
-
-  const convId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-  const requestId = Array.from({ length: 32 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
-  const visitorId = `insight_${authState.user?.id || 'local'}_${Date.now()}`;
-
-  const requestBody = {
-    AppKey: config.appKey,
-    ConversationId: convId,
-    VisitorId: visitorId,
-    Contents: [{ Type: 'text', Text: `${promptTemplate}\n\n## 当前知识库数据\n\n${contextStr}` }],
-    RequestId: requestId,
-    Stream: 'disable'
-  };
-
-  const urlObj = new URL(config.url);
-  const isHttps = urlObj.protocol === 'https:';
-  const requester = isHttps ? https : http;
-
-  return new Promise((resolve, reject) => {
-    const req = requester.request({
-      hostname: urlObj.hostname,
-      port: urlObj.port || (isHttps ? 443 : 80),
-      path: urlObj.pathname,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream'
-      }
-    }, (res) => {
-      let fullText = '';
-      res.on('data', (chunk) => { fullText += chunk.toString(); });
-      res.on('end', () => {
-        try {
-          // 尝试从 SSE 事件中提取 JSON
-          let jsonStr = '';
-          const lines = fullText.split('\n');
-          for (const line of lines) {
-            if (line.startsWith('data:')) {
-              const data = line.substring(5).trim();
-              if (data === '[DONE]') continue;
-              try {
-                const parsed = JSON.parse(data);
-                if (parsed.content) jsonStr += parsed.content;
-              } catch (_) {}
-            }
-          }
-          // 如果没有从 SSE 提取到内容，尝试直接解析
-          if (!jsonStr) {
-            try {
-              const parsed = JSON.parse(fullText);
-              jsonStr = parsed.content || parsed.text || fullText;
-            } catch (_) {
-              jsonStr = fullText;
-            }
-          }
-
-          // 从文本中提取 JSON（兼容 markdown 代码块包裹）
-          let cleanJsonStr = jsonStr.trim();
-          const mdMatch = cleanJsonStr.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/);
-          if (mdMatch) cleanJsonStr = mdMatch[1].trim();
-
-          // 尝试直接解析
-          try {
-            const result = JSON.parse(cleanJsonStr);
-            auditLogger.log({
-              module: `insight_${module}`,
-              action: 'adp_call',
-              inputTokens: contextStr.length,
-              status: 'success'
-            });
-            resolve(result);
-          } catch (_) {}
-
-          // 回退：正则提取
-          const jsonMatch = cleanJsonStr.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            const result = JSON.parse(jsonMatch[0]);
-            auditLogger.log({
-              module: `insight_${module}`,
-              action: 'adp_call',
-              inputTokens: contextStr.length,
-              status: 'success'
-            });
-            resolve(result);
-          } else {
-            resolve({ summary: jsonStr.substring(0, 500) });
-          }
-        } catch (e) {
-          console.error('[Insight] Parse ADP response error:', e.message);
-          resolve({ summary: '分析完成，但结果格式异常' });
-        }
-      });
-    });
-
-    req.on('error', (e) => reject(e));
-    req.setTimeout(300000, () => { req.destroy(); reject(new Error('ADP 请求超时')); });
-    req.write(JSON.stringify(requestBody));
-    req.end();
-  });
-}
-
-// LLM 模式下的洞察分析（替代 callADPForInsight）
-async function _callLLMForInsight(promptTemplate, contextStr, module) {
-  try {
-    console.log('[Insight] Calling LLM for insight, module:', module);
-    const isBookGen = module === 'book_generation';
-    const { response } = await callAI({
-      module: `insight_${module}`,
-      category: isBookGen ? 'highvol' : 'lowvol',
-      messages: [
-        { role: 'user', content: `${promptTemplate}\n\n## 当前知识库数据\n\n${contextStr}` }
-      ],
-      fetchOptions: {
-        temperature: 0.3,
-        max_tokens: isBookGen ? 8000 : 4000,
-        // 结构化输出：强制 JSON 格式（避免 LLM 包裹 markdown 代码块）
-        ...(isBookGen ? { response_format: { type: 'json_object' } } : {})
-      },
-    });
-
-    if (!response || !response.ok) {
-      console.error('[Insight] LLM response not ok:', response?.status);
-      return { summary: 'LLM 调用失败，请稍后重试' };
-    }
-
-    let fullText = '';
-    // 优先使用 auditedDeepSeekCall 已解析的 _fullContent（避免重复读取 body）
-    if (response._fullContent) {
-      fullText = response._fullContent;
-      console.log('[Insight] Using _fullContent from audit, length:', fullText.length);
-    } else {
-      try {
-        const data = await response.json();
-        fullText = data.choices?.[0]?.message?.content || '';
-        console.log('[Insight] Using response.json(), length:', fullText.length);
-      } catch (bodyErr) {
-        console.error('[Insight] response.json() failed (body may be consumed):', bodyErr.message);
-        return { summary: '分析失败: 无法读取 LLM 响应' };
-      }
-    }
-
-    if (!fullText || fullText.trim().length === 0) {
-      console.error('[Insight] LLM returned empty content');
-      return { summary: 'LLM 返回内容为空' };
-    }
-
-    console.log('[Insight] LLM raw response length:', fullText.length, 'first 200:', fullText.substring(0, 200));
-
-    // 提取 JSON：1) 先剥离 markdown 代码块  2) 尝试直接解析  3) 回退到正则提取
-    let cleanText = fullText.trim();
-
-    // 剥离 markdown 代码块包裹（```json ... ``` 或 ``` ... ```）
-    const mdMatch = cleanText.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/);
-    if (mdMatch) {
-      cleanText = mdMatch[1].trim();
-      console.log('[Insight] Stripped markdown code block, new length:', cleanText.length);
-    }
-
-    // 尝试直接解析
-    try {
-      const result = JSON.parse(cleanText);
-      console.log('[Insight] Direct JSON parse success, keys:', Object.keys(result));
-      if (auditLogger) {
-        auditLogger.log({
-          module: `insight_${module}_llm`,
-          action: 'llm_call',
-          inputTokens: contextStr.length,
-          status: 'success'
-        });
-      }
-      return result;
-    } catch (directErr) {
-      console.warn('[Insight] Direct JSON parse failed:', directErr.message);
-    }
-
-    // 回退：正则提取第一个完整的 JSON 对象
-    const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const result = JSON.parse(jsonMatch[0]);
-        console.log('[Insight] Regex-extracted JSON parse success, keys:', Object.keys(result));
-        if (auditLogger) {
-          auditLogger.log({
-            module: `insight_${module}_llm`,
-            action: 'llm_call',
-            inputTokens: contextStr.length,
-            status: 'success'
-          });
-        }
-        return result;
-      } catch (regexErr) {
-        console.error('[Insight] Regex-extracted JSON parse also failed:', regexErr.message);
-        // 尝试修复常见问题：截断的 JSON（找到最后一个完整的 } ）
-        const lastBrace = jsonMatch[0].lastIndexOf('}');
-        if (lastBrace > 0) {
-          try {
-            const truncatedJson = jsonMatch[0].substring(0, lastBrace + 1);
-            const result = JSON.parse(truncatedJson);
-            console.log('[Insight] Truncated JSON repair success, keys:', Object.keys(result));
-            if (auditLogger) {
-              auditLogger.log({
-                module: `insight_${module}_llm`,
-                action: 'llm_call',
-                inputTokens: contextStr.length,
-                status: 'success'
-              });
-            }
-            return result;
-          } catch (_) {}
-        }
-      }
-    }
-
-    console.error('[Insight] All JSON extraction methods failed. Raw text (first 500):', fullText.substring(0, 500));
-    return { summary: fullText.substring(0, 500) };
-  } catch (e) {
-    console.error('[Insight] LLM call error:', e.message);
-    return { summary: '分析失败: ' + e.message };
-  }
-}
-
-// 时间格式化
-function formatTimeAgo(dateStr) {
-  if (!dateStr) return '';
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes}分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}小时前`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}天前`;
-  return `${Math.floor(days / 30)}个月前`;
-}
 
 // === 数据导出/导入（加密） ===
 

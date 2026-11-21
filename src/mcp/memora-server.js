@@ -26,11 +26,11 @@ const MCPBaseServer = require('./mcp-base');
 // ---------- 网关定位 ----------
 
 function defaultUserDataDir() {
-  // 与 Electron app.getPath('userData') 对齐（productName: 忆境 Memora）
+  // 与 Electron app.getPath('userData') 对齐（独立数据目录 memoravault）
   switch (process.platform) {
-    case 'darwin': return path.join(os.homedir(), 'Library', 'Application Support', 'memora');
-    case 'win32': return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'memora');
-    default: return path.join(os.homedir(), '.config', 'memora');
+    case 'darwin': return path.join(os.homedir(), 'Library', 'Application Support', 'memoravault');
+    case 'win32': return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'memoravault');
+    default: return path.join(os.homedir(), '.config', 'memoravault');
   }
 }
 
@@ -43,7 +43,7 @@ function resolveGateway() {
     const cfg = JSON.parse(fs.readFileSync(path.join(userData, 'gateway.json'), 'utf8'));
     return { baseUrl: `http://127.0.0.1:${cfg.port}`, token: cfg.token };
   } catch {
-    return { baseUrl: 'http://127.0.0.1:3746', token: '' };
+    return { baseUrl: 'http://127.0.0.1:3747', token: '' };
   }
 }
 
@@ -201,7 +201,9 @@ class MemoraMCPServer extends MCPBaseServer {
           content: { type: 'string', description: '笔记正文（必填）' },
           title: { type: 'string', description: '标题，缺省自动提取' },
           category: { type: 'string', description: '分类，默认 general' },
-          tags: { type: 'array', items: { type: 'string' } }
+          tags: { type: 'array', items: { type: 'string' } },
+          urlRefs: { type: 'array', description: '关联链接（飞书文档 / 网页）', items: { type: 'object', properties: { url: { type: 'string' }, name: { type: 'string' } }, required: ['url'] } },
+          fileRefs: { type: 'array', description: '本地文件引用（文档/音视频，零拷贝路径）', items: { type: 'object', properties: { path: { type: 'string' }, name: { type: 'string' } }, required: ['path'] } }
         },
         required: ['content']
       }
@@ -215,7 +217,9 @@ class MemoraMCPServer extends MCPBaseServer {
         properties: {
           id: { type: 'string' },
           content: { type: 'string' }, title: { type: 'string' },
-          category: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }
+          category: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+          urlRefs: { type: 'array', description: '关联链接（飞书文档 / 网页）', items: { type: 'object', properties: { url: { type: 'string' }, name: { type: 'string' } }, required: ['url'] } },
+          fileRefs: { type: 'array', description: '本地文件引用（文档/音视频，零拷贝路径）', items: { type: 'object', properties: { path: { type: 'string' }, name: { type: 'string' } }, required: ['path'] } }
         },
         required: ['id']
       }
@@ -414,6 +418,49 @@ class MemoraMCPServer extends MCPBaseServer {
       inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }
     }, (args) => gatewayRequest('DELETE', `/api/knowledge/articles/${encodeURIComponent(args.id)}`).then(d => this.jsonResult(d)));
 
+    // ===== 用户画像 =====
+    this.registerTool({
+      name: 'memora_get_profile',
+      description: '获取用户画像（个人信息、常用联系人、活跃项目、偏好信号等），用于个性化回复与上下文判断。已脱敏，不含任何密钥。',
+      inputSchema: { type: 'object', properties: {} }
+    }, () => gatewayRequest('GET', '/api/profile').then(d => this.jsonResult(d)));
+
+    // ===== 公开配置 =====
+    this.registerTool({
+      name: 'memora_get_config',
+      description: '获取 Memora 的非敏感公开配置（应用版本、语言、dsh provider/model/baseUrl、功能开关等），用于了解当前运行环境。不包含任何 API Key / Token / 密码。',
+      inputSchema: { type: 'object', properties: {} }
+    }, () => gatewayRequest('GET', '/api/config').then(d => this.jsonResult(d)));
+
+    // ===== 文件库 =====
+    this.registerTool({
+      name: 'memora_list_docs',
+      description: '查询 Memora 文件库中登记的本地文档（扫描目录与笔记附件），可按名称/路径关键词搜索，返回名称、类型、大小、路径、关联笔记',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          q: { type: 'string', description: '名称/路径/哈希前缀关键词' },
+          limit: { type: 'number', description: '返回条数上限，默认全部' }
+        }
+      }
+    }, (args) => gatewayRequest('GET', `/api/docs${qs(args)}`).then(d => this.jsonResult(d)));
+
+    // ===== 日程 =====
+    this.registerTool({
+      name: 'memora_get_schedule',
+      description: '查询日程视图：所有设置了截止时间的任务，按时间升序并按日分组，可按时间区间过滤，含逾期标记与提醒信息',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          dueAfter: { type: 'string', description: '仅返回该时间（ISO）之后截止的任务' },
+          dueBefore: { type: 'string', description: '仅返回该时间（ISO）之前截止的任务' },
+          includeCompleted: { type: 'boolean', description: '是否包含已完成任务，默认 false' },
+          q: { type: 'string', description: '标题/描述关键词' },
+          limit: { type: 'number', description: '返回条数上限，默认全部' }
+        }
+      }
+    }, (args) => gatewayRequest('GET', `/api/schedule${qs(args)}`).then(d => this.jsonResult(d)));
+
     // ===== 全局 =====
     this.registerTool({
       name: 'memora_search',
@@ -434,6 +481,9 @@ class MemoraMCPServer extends MCPBaseServer {
       description: '获取 Memora 全域统计（任务/笔记/记忆/知识库）',
       inputSchema: { type: 'object', properties: {} }
     }, () => gatewayRequest('GET', '/api/stats').then(d => this.jsonResult(d)));
+
+    // ===== 配置（对话读写：schema / get / set / reset） =====
+    require('./memora-config-tools').register(this, gatewayRequest);
   }
 }
 

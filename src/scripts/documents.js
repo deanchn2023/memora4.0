@@ -58,6 +58,8 @@ const Documents = {
         const kbContainer = document.getElementById('knowledgeBaseContainer');
         const skillContainer = document.getElementById('skillContainer');
         const connectorContainer = document.getElementById('connectorContainer');
+        const feishuContainer = document.getElementById('feishuDocsContainer');
+        const doubaoContainer = document.getElementById('doubaoOutputsContainer');
         const normalElements = document.querySelectorAll('#documentsGrid, #documentsPagination, #documentsLoading');
         const cloudSubTabs = document.getElementById('cloudSubTabs');
         const sortTabs = document.getElementById('documentsSortTabs');
@@ -68,6 +70,8 @@ const Documents = {
         if (kbContainer) kbContainer.classList.add('hidden');
         if (skillContainer) skillContainer.classList.add('hidden');
         if (connectorContainer) connectorContainer.classList.add('hidden');
+        if (feishuContainer) feishuContainer.classList.add('hidden');
+        if (doubaoContainer) doubaoContainer.classList.add('hidden');
         normalElements.forEach(el => el.classList.add('hidden'));
         if (cloudSubTabs) cloudSubTabs.classList.add('hidden');
 
@@ -87,6 +91,12 @@ const Documents = {
         } else if (this.currentType === 'artifacts') {
           if (artifactsContainer) artifactsContainer.classList.remove('hidden');
           AgentArtifacts.onShow();
+        } else if (this.currentType === 'feishu') {
+          if (feishuContainer) feishuContainer.classList.remove('hidden');
+          if (window.FeishuDocs) FeishuDocs.onShow();
+        } else if (this.currentType === 'doubao') {
+          if (doubaoContainer) doubaoContainer.classList.remove('hidden');
+          if (window.DoubaoOutputs) DoubaoOutputs.onShow();
         } else if (this.currentType === 'skill') {
           if (skillContainer) skillContainer.classList.remove('hidden');
           if (window.App) {
@@ -155,14 +165,17 @@ const Documents = {
       this._sendToAI();
     });
 
-    // 下拉加载更多：监听滚动
+    // 下拉加载更多：监听滚动（防抖时间锁 300ms）
+    let scrollTimer = 0;
     const body = document.getElementById('documentsBody');
     if (body) {
       body.addEventListener('scroll', () => {
         if (this.isLoading || !this.hasMore) return;
         const { scrollTop, scrollHeight, clientHeight } = body;
-        // 距离底部 100px 时触发加载
         if (scrollHeight - scrollTop - clientHeight < 100) {
+          const now = Date.now();
+          if (now - scrollTimer < 300) return; // 防止反复触发抖动
+          scrollTimer = now;
           this.loadMore();
         }
       });
@@ -186,6 +199,8 @@ const Documents = {
     const kbContainer = document.getElementById('knowledgeBaseContainer');
     const skillContainer = document.getElementById('skillContainer');
     const connectorContainer = document.getElementById('connectorContainer');
+    const feishuContainer = document.getElementById('feishuDocsContainer');
+    const doubaoContainer = document.getElementById('doubaoOutputsContainer');
     const normalElements = document.querySelectorAll('#documentsGrid, #documentsPagination, #documentsLoading');
     const cloudSubTabs = document.getElementById('cloudSubTabs');
     const sortTabs = document.getElementById('documentsSortTabs');
@@ -196,6 +211,8 @@ const Documents = {
     if (kbContainer) kbContainer.classList.add('hidden');
     if (skillContainer) skillContainer.classList.add('hidden');
     if (connectorContainer) connectorContainer.classList.add('hidden');
+    if (feishuContainer) feishuContainer.classList.add('hidden');
+    if (doubaoContainer) doubaoContainer.classList.add('hidden');
     normalElements.forEach(el => el.classList.add('hidden'));
     if (cloudSubTabs) cloudSubTabs.classList.add('hidden');
 
@@ -215,6 +232,12 @@ const Documents = {
     } else if (this.currentType === 'artifacts') {
       if (artifactsContainer) artifactsContainer.classList.remove('hidden');
       AgentArtifacts.onShow();
+    } else if (this.currentType === 'feishu') {
+      if (feishuContainer) feishuContainer.classList.remove('hidden');
+      if (window.FeishuDocs) FeishuDocs.onShow();
+    } else if (this.currentType === 'doubao') {
+      if (doubaoContainer) doubaoContainer.classList.remove('hidden');
+      if (window.DoubaoOutputs) DoubaoOutputs.onShow();
     } else if (this.currentType === 'skill') {
       if (skillContainer) skillContainer.classList.remove('hidden');
       if (window.App) {
@@ -305,7 +328,9 @@ const Documents = {
       'knowledge-base': '搜索知识库资产...',
       'cloud': '搜索文档、案例、Demo...',
       'local': '搜索本地文件...',
-      'artifacts': '搜索 Agent 产物...'
+      'artifacts': '搜索 Agent 产物...',
+      'feishu': '搜索飞书云文档...',
+      'doubao': '搜索豆包输出物...'
     };
     input.placeholder = placeholders[this.currentType] || placeholders['cloud'];
   },
@@ -324,6 +349,10 @@ const Documents = {
       if (window.LocalFiles) LocalFiles.searchFromExternal(this.keyword);
     } else if (this.currentType === 'artifacts') {
       if (window.AgentArtifacts) AgentArtifacts.searchFromExternal?.(this.keyword);
+    } else if (this.currentType === 'feishu') {
+      if (window.FeishuDocs) FeishuDocs.searchFromExternal(this.keyword);
+    } else if (this.currentType === 'doubao') {
+      if (window.DoubaoOutputs) DoubaoOutputs.searchFromExternal(this.keyword);
     }
   },
 

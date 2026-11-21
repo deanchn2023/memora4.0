@@ -53,9 +53,9 @@ function parseArgs(argv) {
 // ========== 网关定位与请求 ==========
 function defaultUserDataDir() {
   switch (process.platform) {
-    case 'darwin': return path.join(os.homedir(), 'Library', 'Application Support', 'memora');
-    case 'win32': return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'memora');
-    default: return path.join(os.homedir(), '.config', 'memora');
+    case 'darwin': return path.join(os.homedir(), 'Library', 'Application Support', 'memoravault');
+    case 'win32': return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'memoravault');
+    default: return path.join(os.homedir(), '.config', 'memoravault');
   }
 }
 
@@ -68,7 +68,7 @@ function loadGatewayConfig() {
     const cfg = JSON.parse(fs.readFileSync(path.join(userData, 'gateway.json'), 'utf8'));
     return { baseUrl: `http://127.0.0.1:${cfg.port}`, token: cfg.token };
   } catch {
-    return { baseUrl: 'http://127.0.0.1:3746', token: '' };
+    return { baseUrl: 'http://127.0.0.1:3747', token: '' };
   }
 }
 

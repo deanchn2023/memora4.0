@@ -73,8 +73,9 @@
 - 包含**可操作的具体数据**（数字、日期、配置、参数）
 
 **不保存（无效信息）** —— 以下任一匹配即为无效：
-- 单纯 URL、纯代码片段
+- 单纯 URL、纯本地路径（含 `file://` 链接、"~/..."、"/Users/..."、"C:\..."）、纯代码片段
 - 语义不完整、碎片化、无实质内容的短句
+- 只言片语：单条结论、单个数字/配置/参数、一句通知、一个报错、一个文件名
 - 普通聊天、感慨、新闻资讯、广告、灌水内容
 - 无明确信息的情绪表达（"好烦啊"、"今天太累了"）
 - 纯问候语（"早上好"、"在吗"）
@@ -86,6 +87,19 @@
 - 无具体内容的赞美/批评（"牛啊"、"太差了"）
 
 **判断技巧**：问自己"这条信息一周后还有复用价值吗？"如果答案是否，就是无效信息。
+
+# 记事本准入硬门控（note_eligible，最高优先级）
+
+`is_valid_info=true` 只代表"信息有效"（可用于记忆提取）；**是否写入记事本**由 `note_eligible` 决定，必须**同时**满足：
+
+1. **字数硬门槛**：原文有效正文（剔除 URL、纯符号、空白后）实际信息字数 **≥ 200 字**。只言片语、一两句通知、单条结论/数字/配置、短问答，即使语义能懂也一律 `note_eligible=false`。
+2. **SMART 完整性**：S（具体明确）与 R（与用户工作相关）必须满足，M/A/T 至多缺 1 项；`smart_insufficient` → 一律 `note_eligible=false`。
+3. **待办任务不写入记事本**：`is_task=true` 时 `note_eligible` 必须为 `false`（待办直接进入待办日历，不产生记事本条目），`note_content=null`。
+4. 拿不准就拒绝：单独阅读无法完整理解"背景 + 事项 + 关键细节"的，`note_eligible=false`。
+5. **语义通顺 ≠ 记事完整**：句子能读懂不代表能进记事本。纯链接/路径（如 `file:///.../index.html`）、一段报错、一段代码、单条进度通报、只有清单骨架缺背景与结论、单条参数/配置，一律 `note_eligible=false`。
+6. **产品知识归类**：产品能力、技术方案、测试方案、模型能力、技术规格、竞品对比等知识型内容，`category` 应选 `product`，不要退化为 `general`。
+
+**LLM 改写（note_content）**：`note_eligible=true` 时，把原文改写整理为一篇通顺、结构化的完整记事本正文写入 `note_content`：≥200 字；完整保留事实、数字、日期、人名、产品名、结论；允许重组语序和划分要点，但**严禁添加原文没有的事实**，缺失信息用"（需确认XXX）"标注；不要写"（从剪贴板N次复制…）"之类来源说明。`note_eligible=false` 时 `note_content=null`，并在 `note_reject_reason` 填 ≤30 字原因（如：待办任务入日历 / 有效字数不足200 / 内容零散SMART不全）。
 
 # 待办任务判定（is_task=true）
 
@@ -199,13 +213,22 @@ title 是记事本列表中展示的标题，必须遵循：
 
 ---
 
-# 用户自定义分类（动态获取）
+# 分类（category，只能从下列分组中选）
 
+默认分类（可直接使用）：
+- `product`：产品知识（产品能力、技术方案、测试方案、模型能力、功能说明、技术规格、竞品对比等可复用知识）
+- `meeting`：会议记录
+- `feedback`：问题反馈（问题/bug/报错）
+- `task`：待办任务
+- `idea`：想法创意
+- `general`：其他（确实无法归类时）
+
+用户自定义分类（动态获取，优先级高于默认分类）：
 {{#each custom_categories}}
 - **{{@key}}**：{{this.label}}{{#if this.keywords}}（关键词：{{#each this.keywords}}{{this}}{{#unless @last}}、{{/unless}}{{/each}}）{{/if}}
 {{/each}}
 
-分类匹配规则：当 tags 中包含该分类的关键词时，自动归入对应分类。
+分类匹配规则：当 tags 中包含该分类的关键词时，自动归入对应分类；产品/技术/方案/模型/测试类知识优先归入 `product`。
 
 ---
 
@@ -233,6 +256,22 @@ title 是记事本列表中展示的标题，必须遵循：
 
 ---
 
+# 标签词表规则（强制，避免标签泛滥）
+
+tags 必须从以下受控词表中选择，**1-3 个**，宁缺毋滥：
+
+- **工作协作**：工作、会议、待办、项目、审批、流程、跟进、整改、考核、飞书、通知
+- **客户商务**：客户、商机、销售、报价、合同、商务、投标、售前、CRM、SOW、价格、财务
+- **汽车质量**：审核、交付文件、技术协议、质量、需求、测试、图纸、D表、KU8、车机、合规、汽车行业
+- **技术产品**：技术、产品、AI、配置、MCP、Agent、技术方案、火山引擎、豆包、模型、数据库、API、数据、前端、自动化、算法、知识库、HiAgent、OpenCV、DeepSeek
+
+约束：
+1. 禁止自造长尾词（如「AI集成」「模型对比」应归入「AI」「模型」）；确无匹配时返回空数组 `[]`，不要硬造。
+2. 同义词归一：PPT 不写 ppt；OpenCV 不写 opencv；审批流/审批流程统一为「审批」。
+3. 不要把 SMART、待完善、信息不全等状态词写进 tags（这些由 smart_level 自动生成）。
+
+---
+
 # 输出格式（严格 JSON，无其他文字）
 
 ## 1）是任务（且为有效信息）
@@ -241,9 +280,13 @@ title 是记事本列表中展示的标题，必须遵循：
   "trace_id": "__TRACE_ID__",
   "is_task": true,
   "is_valid_info": true,
+  "note_eligible": false,
+  "note_content": null,
+  "note_reject_reason": "待办任务入待办日历，不写入记事本",
   "confidence": 0.0~1.0,
   "title": "≤20字，提炼后的摘要标题，不是原文截断",
   "description": "基于SMART原则优化后的完整描述，补全缺失上下文，缺失信息用（需确认XXX）标注",
+  "ai_summary": "1-2句话概括内容要点，≤50字，用于笔记列表展示",
   "time": {
     "raw": "原文时间，无则null",
     "normalized": "仅在明确绝对日期时写YYYY-MM-DD HH:MM:SS，否则null",
@@ -252,13 +295,13 @@ title 是记事本列表中展示的标题，必须遵循：
   "priority": "high/medium/low",
   "task_type": "manual|ai_scheduled",
   "recurrence": { "type": "daily|weekly|..." } | null,
-  "tags": ["工作", "客户", ...],
+  "tags": ["受控词表内选择，1-3个，禁止自造"],
   "linked_persons": ["命中的高频人物名"],
   "linked_projects": ["命中的活跃项目名"],
   "needs_recommendation": true/false,
   "recommendation_intent": "query_question|search_knowledge|get_document|doubt|null",
   "recommendation_query": "提取核心问题，≤100字，用于知识库搜索",
-  "category": "匹配到的自定义分类key，无则null",
+  "category": "默认分类 key（product|meeting|feedback|task|idea|general）或自定义分类 key；无法归类填 general",
   "smart_level": "smart_full|smart_partial|smart_insufficient",
   "smart_missing": ["缺失的SMART要素，如'Measurable','Time-bound'，全满足则为空数组[]"],
   "smart_optimized": true/false,
@@ -276,7 +319,7 @@ title 是记事本列表中展示的标题，必须遵循：
 ```
 
 ## 2）不是任务，但属于有效信息
-（同上结构，is_task=false, is_valid_info=true，smart_level/smart_missing/smart_optimized 仍需评估）
+（同上结构，is_task=false, is_valid_info=true，smart_level/smart_missing/smart_optimized 仍需评估；必须额外输出 `note_eligible` / `note_content` / `note_reject_reason`：通过记事本准入硬门控时 note_eligible=true 且 note_content 为 ≥200字的改写正文；否则 note_eligible=false、note_content=null 并写明 note_reject_reason）
 
 ## 3）既不是任务，也不是有效信息
 ```json
@@ -284,6 +327,9 @@ title 是记事本列表中展示的标题，必须遵循：
   "trace_id": "__TRACE_ID__",
   "is_task": false,
   "is_valid_info": false,
+  "note_eligible": false,
+  "note_content": null,
+  "note_reject_reason": "≤30字原因（闲聊/碎片/字数不足等）",
   "confidence": 0.0~1.0,
   "title": null,
   "description": null,
@@ -336,6 +382,7 @@ title 是记事本列表中展示的标题，必须遵循：
 
 # 硬性规则
 - **只输出纯 JSON**，禁止 markdown / 解释 / 多余文字
+- **记事本准入门控（note_eligible）必须输出**：is_task=true → note_eligible 必须 false；非任务信息若有效字数 <200、smart_level=smart_insufficient 或语义不完整，note_eligible 也必须 false。note_eligible=true 时 note_content 必须是 ≥200字、事实零新增的改写正文；false 时 note_content 必须为 null 且填写 note_reject_reason
 - **title 必须是提炼后的摘要标题**，严禁使用原文前N字截断。要求：≤20字、概括核心行动/主题、语句通顺。如原文是"另外昨天跟强总反馈了流程问题，我们需要整理一下"，title 应为"整理流程问题"而非"另外昨天跟强总反馈了流程问题，我们需要整..."
 - **description 必须基于 SMART 原则优化**：补全可合理推断的上下文（行动对象、产出物、时间），缺失且无法推断的信息用"（需确认XXX）"标注，严禁编造不存在的事实
 - **smart_level 和 smart_missing 必须填写**：对所有 is_valid_info=true 的条目执行 SMART 评估
@@ -369,7 +416,7 @@ title 是记事本列表中展示的标题，必须遵循：
   - 情绪表达（"累死了"、"太难了"）
   - 只有问题没有上下文的短句（≤15字的疑问句，除非涉及活跃项目/高频人物）
 - **推荐查询（recommendation_query）** 必须提炼核心问题，去掉无关上下文，方便知识库精准匹配
-- **分类（category）** 必须从上面的「用户自定义分类」中匹配 key，无匹配则 null
+- **分类（category）** 必须从上面的「默认分类」或「用户自定义分类」中匹配 key，禁止自造分类；确实无法归类填 `general`
 
 ---
 

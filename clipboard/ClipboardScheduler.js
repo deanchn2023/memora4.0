@@ -381,9 +381,11 @@ class ClipboardScheduler {
 
   /**
    * 通知分析完成（由 analyzeFn 的 finally 块调用）
-   * 🔧 修复：分析完成后才标记片段哈希为已处理
+   * @param {boolean} markProcessed - 是否将片段哈希标记为已处理。
+   *        成功 / 有意拒绝（闲聊）传 true；因每日限额、接口异常等临时原因
+   *        未能分析时传 false：仅复位忙碌状态并排队稍后重试，内容保持可再分析。
    */
-  onAnalysisComplete() {
+  onAnalysisComplete(markProcessed = true) {
     const elapsed = this._analysisStartTime ? Math.round((Date.now() - this._analysisStartTime) / 1000) : 0;
     this.isAnalyzing = false;
     this._analysisStartTime = null;
@@ -391,16 +393,16 @@ class ClipboardScheduler {
       clearTimeout(this._safetyResetTimer);
       this._safetyResetTimer = null;
     }
-    this._log(`[Scheduler] ✅ AI分析完成 (耗时: ${elapsed}s)`);
+    this._log(`[Scheduler] ✅ AI分析完成 (耗时: ${elapsed}s, 标记已处理=${markProcessed})`);
 
-    // 🔧 关键修复：AI分析完成后，才标记片段哈希为已处理
-    if (this._pendingFragmentHashes && this._pendingFragmentHashes.length > 0) {
+    // 仅在真正处理完时标记片段哈希；临时跳过不标记，保留稍后重试的机会
+    if (markProcessed && this._pendingFragmentHashes && this._pendingFragmentHashes.length > 0) {
       for (const fragHash of this._pendingFragmentHashes) {
         this._markProcessed(fragHash);
       }
       this._log(`[Scheduler] 🔖 已标记${this._pendingFragmentHashes.length}个片段为已处理`);
-      this._pendingFragmentHashes = null;
     }
+    this._pendingFragmentHashes = null;
 
     // 处理待重试队列
     if (this.pendingAnalysis.length > 0) {

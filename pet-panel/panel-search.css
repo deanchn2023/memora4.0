@@ -1,0 +1,128 @@
+/* 小忆面板「文件检索」页 —— 列表在上、输入卡在下，与对话页同构 */
+
+.search-row {
+  display: flex;
+  gap: 8px;
+}
+
+.search-row input {
+  flex: 1;
+  border: 0.5px solid var(--input-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--card);
+  outline: none;
+}
+
+.search-row input:focus { border-color: var(--accent); }
+
+.search-row select {
+  border: 0.5px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 0 6px;
+  outline: none;
+}
+
+.search-filters {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.search-filters select {
+  flex: 0 0 auto;
+  border: 0.5px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.search-filters select:disabled { opacity: 0.45; }
+
+.search-go {
+  flex: 0 0 auto;
+  padding: 0 10px;
+  height: 32px;
+}
+
+.search-go.busy { opacity: 0.6; }
+
+.hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  height: 16px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result {
+  border-radius: 4px;
+  padding: 7px 9px;
+  cursor: pointer;
+  border: 0.5px solid transparent;
+}
+
+.result:hover { background: var(--active); }
+
+.result.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.result .name { font-size: 12.5px; word-break: break-all; }
+
+.result .tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 16px;
+  vertical-align: 1px;
+}
+
+.result .dir {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+/* 底部选中路径：单行省略，避免选中不同长度路径时输入卡高度变化导致列表跳动 */
+.footer-path {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 8px;
+}
+
+.path-text {
+  height: 16px;
+  line-height: 16px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.footer-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}

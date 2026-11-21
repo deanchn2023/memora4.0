@@ -1,0 +1,389 @@
+/* 小忆面板「豆包」页 —— 沿用 Quiet Console 变量，不引入新色板 */
+
+.db-status {
+  border: 0.5px solid var(--border);
+  background: var(--card);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
+
+.db-status-line {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.db-status-line.muted { color: var(--muted); }
+
+.db-status-path {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.db-section {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 6px;
+}
+
+.db-section:first-of-type { margin-top: 0; }
+
+.db-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.db-section-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.db-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.db-error {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: #B42318;
+  word-break: break-word;
+}
+
+.db-empty {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  padding: 14px 0;
+}
+
+.chip.pending { background: #FFF3D6; color: #8A5B00; }
+
+.db-approval {
+  margin-top: 8px;
+  border: 0.5px solid var(--input-border);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.db-approval-text {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.db-artifacts {
+  margin-top: 8px;
+  border-top: 0.5px dashed var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.db-artifact {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  background: var(--bg);
+  border: 0.5px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 8px;
+}
+
+.db-artifact-name {
+  flex: 1;
+  min-width: 0;
+  word-break: break-all;
+}
+
+.db-artifact button {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+.db-artifact button:hover { text-decoration: underline; }
+
+/* 执行输入：标题单行 + 提示词多行 */
+
+.composer .line-input {
+  width: 100%;
+  border: 0.5px solid var(--input-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--card);
+  outline: none;
+  margin-bottom: 6px;
+}
+
+.composer .line-input:focus { border-color: var(--accent); }
+
+.composer select {
+  border: 0.5px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 6px;
+  outline: none;
+}
+
+.composer select:focus { border-color: var(--accent); }
+
+.dialog .path { margin-bottom: 6px; }
+
+.dialog .meta:last-of-type {
+  max-height: 96px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+/* ── 任务面板 ── */
+
+.db-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.db-pane[hidden] { display: none !important; }
+
+/* 列表子标签：豆包任务列表 / 小忆任务列表 */
+.db-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  margin: 8px 12px 0;
+  padding: 3px;
+  background: #EFEEF4;
+  border-radius: 9px;
+}
+
+.db-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 5px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.15s;
+}
+
+.db-tab:hover { color: var(--text); }
+
+.db-tab.active {
+  background: #fff;
+  color: var(--text);
+  font-weight: 680;
+  box-shadow: 0 1px 3px rgba(24, 22, 48, 0.10), 0 1px 1px rgba(24, 22, 48, 0.05);
+}
+
+/* 下拉加载更多 */
+.db-more {
+  padding: 10px 0 14px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 两段式删除按钮的确认态 */
+.queue-actions .danger {
+  color: var(--red);
+  border-color: rgba(214, 69, 69, 0.35);
+}
+
+.queue-actions .danger:hover {
+  background: var(--red-soft);
+}
+
+/* ── 工具栏 ── */
+
+.db-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+
+.db-toolbar .db-search {
+  flex: 1 1 140px;
+  min-width: 110px;
+  border: 0.5px solid var(--input-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--card);
+  outline: none;
+}
+
+.db-toolbar .db-search:focus { border-color: var(--accent); }
+
+.db-toolbar select {
+  flex: 0 0 auto;
+  border: 0.5px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 6px;
+  outline: none;
+}
+
+.db-toolbar select:focus { border-color: var(--accent); }
+
+/* 底部筛选区：与「对话」「文件检索」输入区左右对齐 */
+.db-filter-composer .db-toolbar { padding: 0; margin-bottom: 8px; }
+.db-filter-composer .db-status-wrap { padding: 0; margin-bottom: 6px; }
+.db-filter-composer .db-status { margin-bottom: 0; }
+
+.db-status-wrap {
+  flex: 0 0 auto;
+  padding: 10px 12px 0;
+}
+
+.db-status-wrap:empty { display: none; }
+
+.db-inline-btn {
+  margin-left: 8px;
+  border: 0.5px solid var(--input-border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 15px;
+}
+
+/* ── 检索结果 ── */
+
+.db-tag {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.db-tag.muted {
+  background: var(--active);
+  color: var(--muted);
+}
+
+.db-path {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.db-result { padding: 9px 10px; }
+
+/* ── 附件 ── */
+
+.db-attach-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.db-attach-pick {
+  flex: 0 0 auto;
+  font-size: 12px;
+  padding: 4px 9px;
+}
+
+.db-attach-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 60px;
+  overflow-y: auto;
+}
+
+.db-attach-chips[hidden] { display: none !important; }
+
+.db-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border: 0.5px solid var(--border);
+  background: var(--bg);
+  border-radius: 999px;
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text);
+}
+
+.db-attach-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-attach-size { color: var(--muted); flex: 0 0 auto; }
+
+.db-attach-remove {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 1px;
+}
+
+.db-attach-remove:hover { color: #B42318; }
+
+/* 拖拽上传提示 */
+.view.db-drag {
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -6px;
+  border-radius: 8px;
+}
+

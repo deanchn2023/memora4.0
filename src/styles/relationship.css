@@ -716,7 +716,7 @@
 }
 
 [data-theme="dark"] .relationship-graph-area {
-  background: #151922;
+  background: var(--bg-primary, #151517);
 }
 
 [data-theme="dark"] .rel-infer-result {
@@ -746,9 +746,9 @@
 }
 
 [data-theme="dark"] .relationship-ai-btn.secondary:hover {
-  background: rgba(0,122,255,0.1);
-  border-color: rgba(0,122,255,0.2);
-  color: #5BA8F7;
+  background: rgba(65,118,230,0.1);
+  border-color: rgba(65,118,230,0.2);
+  color: var(--primary-color, #4176e6);
 }
 
 [data-theme="dark"] .relationship-list::-webkit-scrollbar-thumb {
@@ -760,18 +760,18 @@
 }
 
 [data-theme="dark"] .rel-person-relation {
-  background: rgba(91,168,247,0.12);
-  color: #5BA8F7;
+  background: rgba(65,118,230,0.12);
+  color: var(--primary-color, #4176e6);
 }
 
 [data-theme="dark"] .rel-project-tag {
-  background: rgba(91,168,247,0.12);
-  color: #5BA8F7;
+  background: rgba(65,118,230,0.12);
+  color: var(--primary-color, #4176e6);
 }
 
 [data-theme="dark"] .rel-detail-tag {
-  background: rgba(91,168,247,0.12);
-  color: #5BA8F7;
+  background: rgba(65,118,230,0.12);
+  color: var(--primary-color, #4176e6);
 }
 
 [data-theme="dark"] .stale-text {

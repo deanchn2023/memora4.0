@@ -8,14 +8,15 @@
  *  - 仅监听 127.0.0.1，Bearer Token 鉴权，token 持久化在 {userData}/gateway.json
  *
  * 路由前缀：/api/*
- * 覆盖业务域：任务 / 笔记 / 记忆 / 知识库 / 全局搜索 / 统计
+ * 覆盖业务域：任务 / 笔记 / 记忆 / 知识库 / 画像 / 公开配置 / 文件库 / 日程 / 全局搜索 / 统计
  */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { registerConfigRoutes } = require('./config-routes');
 
-const DEFAULT_PORT = 3746;
+const DEFAULT_PORT = 3747;
 
 let httpServer = null;
 let gwConfig = null; // { port, token }
@@ -34,7 +35,8 @@ function route(method, pattern, handler) {
 
 // ========== 对外启动/停止 ==========
 
-function startGateway({ db, notebook, memoryStore, knowledgeStore, userDataPath, getMainWindow }) {
+function startGateway({ db, notebook, memoryStore, knowledgeStore, userDataPath, getMainWindow,
+                        getProfile, getDoclib, getPublicConfig, configService }) {
   if (httpServer) return;
 
   cfgPath = path.join(userDataPath, 'gateway.json');
@@ -60,13 +62,29 @@ function startGateway({ db, notebook, memoryStore, knowledgeStore, userDataPath,
     } catch { /* 通知失败不影响业务 */ }
   };
 
-  const ctx = { db, notebook, memoryStore, knowledgeStore, notify };
+  const ctx = { db, notebook, memoryStore, knowledgeStore, notify, getProfile, getDoclib, getPublicConfig, configService };
   registerRoutes(ctx);
 
   httpServer = http.createServer((req, res) => handleRequest(req, res, ctx));
-  httpServer.on('error', (e) => console.error('[Gateway] Server error:', e.message));
+  httpServer.on('error', (e) => {
+    // 端口被占用（如旧版 Memora 正在运行）：退避到系统分配的临时端口并写回 gateway.json
+    if (e.code === 'EADDRINUSE' && gwConfig.port !== 0) {
+      console.warn(`[Gateway] Port ${gwConfig.port} in use, falling back to an ephemeral port`);
+      gwConfig.port = 0;
+      httpServer.listen(0, '127.0.0.1');
+      return;
+    }
+    console.error('[Gateway] Server error:', e.message);
+  });
   httpServer.listen(gwConfig.port, '127.0.0.1', () => {
-    console.log(`[Gateway] Memora gateway listening on http://127.0.0.1:${gwConfig.port}`);
+    const actualPort = httpServer.address().port;
+    if (actualPort !== gwConfig.port) {
+      gwConfig.port = actualPort;
+      try {
+        fs.writeFileSync(cfgPath, JSON.stringify({ port: actualPort, token: gwConfig.token }, null, 2));
+      } catch (_) {}
+    }
+    console.log(`[Gateway] Memora gateway listening on http://127.0.0.1:${actualPort}`);
   });
 }
 
@@ -147,7 +165,10 @@ async function handleRequest(req, res, ctx) {
 
 // ========== 业务路由注册 ==========
 
-function registerRoutes({ db, notebook, memoryStore, knowledgeStore, notify }) {
+function registerRoutes({ db, notebook, memoryStore, knowledgeStore, notify, getProfile, getDoclib, getPublicConfig }) {
+
+  // ---------- 配置域（对话配置 schema / 读写 / 重置 / 审计） ----------
+  registerConfigRoutes(route);
 
   // ---------- 任务 ----------
   route('GET', '/api/tasks', ({ query }) => {
@@ -399,6 +420,85 @@ function registerRoutes({ db, notebook, memoryStore, knowledgeStore, notify }) {
     if (!ok) throw new Error(`文章不存在: ${params.id}`);
     ctx.notify('knowledge', 'delete', params.id);
     return { deleted: params.id };
+  });
+
+  // ---------- 用户画像（脱敏：剔除内联头像） ----------
+  route('GET', '/api/profile', () => {
+    if (!getProfile) throw new Error('画像服务不可用');
+    const profile = getProfile() || {};
+    try {
+      if (profile.user && typeof profile.user.avatar === 'string' && profile.user.avatar.startsWith('data:')) {
+        profile.user.avatar = '';
+      }
+    } catch (_) {}
+    return profile;
+  });
+
+  // ---------- 公开配置（仅非敏感项；严禁输出 key/token/密码） ----------
+  route('GET', '/api/config', () => {
+    if (!getPublicConfig) throw new Error('配置服务不可用');
+    return getPublicConfig();
+  });
+
+  // ---------- 文件库（本地文档库 doclib） ----------
+  route('GET', '/api/docs', ({ query }) => {
+    const store = getDoclib && getDoclib();
+    if (!store) throw new Error('文件库不可用');
+    const all = store.listDocs(query.q || '');
+    const total = all.length;
+    const limit = parseInt(query.limit || '0', 10);
+    const items = limit > 0 ? all.slice(0, limit) : all;
+    return { total, items };
+  });
+
+  route('GET', '/api/docs/stats', () => {
+    const store = getDoclib && getDoclib();
+    if (!store) throw new Error('文件库不可用');
+    return store.stats();
+  });
+
+  route('GET', '/api/docs/:id', ({ params }) => {
+    const store = getDoclib && getDoclib();
+    if (!store) throw new Error('文件库不可用');
+    const doc = store.getDoc(params.id);
+    if (!doc) throw new Error(`文档不存在: ${params.id}`);
+    return doc;
+  });
+
+  // ---------- 日程（有截止时间的任务视图，按日分组） ----------
+  route('GET', '/api/schedule', ({ query }) => {
+    const includeCompleted = query.includeCompleted === 'true' || query.includeCompleted === '1';
+    let tasks = db.getTasks().filter(t => t.dueDate);
+    if (!includeCompleted) tasks = tasks.filter(t => t.status !== 'completed');
+    if (query.dueBefore) tasks = tasks.filter(t => t.dueDate <= query.dueBefore);
+    if (query.dueAfter) tasks = tasks.filter(t => t.dueDate >= query.dueAfter);
+    if (query.q) {
+      const q = query.q.toLowerCase();
+      tasks = tasks.filter(t => (t.title || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q));
+    }
+    tasks.sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+    const total = tasks.length;
+    const limit = parseInt(query.limit || '0', 10);
+    if (limit > 0) tasks = tasks.slice(0, limit);
+    const nowIso = new Date().toISOString();
+    const days = {};
+    const items = tasks.map(t => {
+      const view = {
+        id: t.id,
+        title: t.title,
+        description: t.description || '',
+        status: t.status,
+        priority: t.priority,
+        dueDate: t.dueDate,
+        reminders: Array.isArray(t.reminders) ? t.reminders : null,
+        calendarEventId: t.calendarEventId || null,
+        overdue: t.status !== 'completed' && t.dueDate < nowIso,
+      };
+      const day = (t.dueDate || '').slice(0, 10);
+      (days[day] = days[day] || []).push(t.id);
+      return view;
+    });
+    return { total, now: nowIso, days, items };
   });
 
   // ---------- 全局搜索（四域统一） ----------

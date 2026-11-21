@@ -39,6 +39,11 @@ class AIAuditLogger {
    * @param {string} entry.traceId - 追踪ID
    * @param {string} entry.skill - 用户选择的 Skill（可选）
    */
+  // 别名：历史调用点使用 auditLogger.log(...)，统一收敛到 record
+  log(entry) {
+    return this.record(entry);
+  }
+
   record(entry) {
     const now = new Date();
     const record = {

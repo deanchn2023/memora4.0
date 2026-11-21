@@ -52,6 +52,8 @@ const Calendar = {
           if (view === 'notebook') { this.renderNotebookView(); window.app?._setCurrentViewName?.('notebook'); }
           else if (view === 'knowledge') { this.renderKnowledgeView(); window.app?._setCurrentViewName?.('knowledge'); }
           else if (view === 'insight') { this.renderInsightView(); window.app?._setCurrentViewName?.('insight'); }
+          else if (view === 'doclib') { window.DoclibView?.show(); window.app?._setCurrentViewName?.('doclib'); }
+          else if (view === 'vault') { window.VaultView?.show(); window.app?._setCurrentViewName?.('vault'); }
         }
       });
     });
@@ -82,6 +84,12 @@ const Calendar = {
     document.getElementById('knowledgeView')?.classList.add('hidden');
     document.getElementById('aiAssistantView')?.classList.add('hidden');
     document.getElementById('insightView')?.classList.add('hidden');
+    document.getElementById('vaultView')?.classList.add('hidden');
+    document.getElementById('doclibView')?.classList.add('hidden');
+    document.getElementById('akAudio')?.pause();
+    document.getElementById('audioKnowledgeView')?.classList.add('hidden');
+    document.getElementById('taskComposeView')?.classList.add('hidden');
+    document.getElementById('noteEditorView')?.classList.add('hidden');
     // 侧边栏：日历页展开
     window.app?._setCurrentViewName?.('calendar');
     // 恢复日历子视图（currentView 可能被其他视图标签覆盖过）
@@ -112,6 +120,17 @@ const Calendar = {
     document.getElementById('documentsView')?.classList.add('hidden');
     document.getElementById('insightView')?.classList.add('hidden');
     document.getElementById('calendarView')?.classList.add('hidden');
+    // 保险库视图隐藏（其 MutationObserver 负责恢复标签与离开锁定）
+    document.getElementById('vaultView')?.classList.add('hidden');
+    // 文档库（普通）视图隐藏
+    document.getElementById('doclibView')?.classList.add('hidden');
+    // 离开音频知识视图：暂停播放并隐藏（避免残留在新视图下层）
+    document.getElementById('akAudio')?.pause();
+    document.getElementById('audioKnowledgeView')?.classList.add('hidden');
+    // 关闭新建页（避免残留在目标视图下层）
+    document.getElementById('taskComposeView')?.classList.add('hidden');
+    // 关闭笔记编辑器（避免残留在目标视图下层）
+    document.getElementById('noteEditorView')?.classList.add('hidden');
 
     if (activeView === 'notebook') {
       document.getElementById('notebookView')?.classList.remove('hidden');
@@ -943,7 +962,8 @@ const Calendar = {
       App.clearNotebookBadge();
     }
 
-    App.loadNotes();
+    // 保留离开前的分类筛选（如从音频知识视图返回），避免回到记事本时重置为全量列表
+    App.loadNotes(App._noteCurrentCategory || 'all');
   },
 
   renderKnowledgeView() {

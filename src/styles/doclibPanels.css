@@ -1,0 +1,420 @@
+/* ============================================================
+   doclibPanels.css — 文档库 2.0：检索条 / 查重 / 版本族 / 整理向导
+   仅服务于 doclibPanelsUtil.js 与四个面板脚本，复用全局设计变量。
+   ============================================================ */
+
+/* ---------------- 检索条 ---------------- */
+
+.dlp-searchbar { position: relative; display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin-bottom: 10px; padding: 8px 12px; background: var(--bg-primary, #fff); border: 1px solid var(--border-color, rgba(0, 0, 0, .08)); border-radius: 12px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04); }
+.dlp-search-icon { font-size: 13px; opacity: .6; }
+.dlp-search-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 13.5px; color: var(--text-primary, #1d1d1f); }
+.dlp-search-input::placeholder { color: var(--text-tertiary, #86868b); }
+.dlp-search-sel { flex: 0 0 auto; font-size: 12px; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--border-color, rgba(0, 0, 0, .08)); background: var(--bg-secondary, #f5f5f7); color: var(--text-secondary, #6e6e73); outline: none; }
+.dlp-search-meta { font-size: 11.5px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+
+.dlp-search-results { padding: 2px; }
+.dlp-sr-head { font-size: 11.5px; color: var(--text-tertiary, #86868b); padding: 6px 10px; }
+.dlp-sr { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+.dlp-sr:hover { background: var(--bg-tertiary, #eef1f6); }
+.dlp-sr.missing { opacity: .66; }
+.dlp-sr-icon { font-size: 18px; flex: 0 0 auto; }
+.dlp-sr-main { flex: 1; min-width: 0; }
+.dlp-sr-name { font-size: 13px; font-weight: 600; color: var(--text-primary, #1d1d1f); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dlp-sr-name mark,
+.dlp-sr-snippet mark { background: rgba(255, 204, 0, .38); color: inherit; border-radius: 3px; padding: 0 1px; }
+.dlp-sr-path,
+.dlp-sr-snippet { font-size: 11.5px; color: var(--text-tertiary, #86868b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dlp-sr-snippet { color: var(--text-secondary, #6e6e73); margin-top: 2px; }
+.dlp-sr-badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.dlp-sr-meta { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+.dlp-sr-actions { flex: 0 0 auto; display: flex; gap: 4px; }
+
+/* ---------------- 徽标 ---------------- */
+
+.dlp-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--control-bg, rgba(120, 120, 128, .14));
+  color: var(--text-secondary, #6e6e73);
+  white-space: nowrap;
+}
+.dlp-badge.dup { background: rgba(255, 149, 0, .16); color: #b26a00; }
+.dlp-badge.ver { background: rgba(10, 132, 255, .14); color: #0a84ff; }
+.dlp-badge.miss { background: rgba(255, 59, 48, .14); color: #d70015; }
+.dlp-badge.pin { background: rgba(52, 199, 89, .16); color: #1d7f3a; }
+
+/* ---------------- 内嵌视图（与原生 Tab 共用显示区） ---------------- */
+
+#doclibPanel .dlw-tabs { overflow-x: auto; scrollbar-width: none; }
+#doclibPanel .dlw-tabs::-webkit-scrollbar { display: none; }
+.dlp-view-tab { flex: 0 0 auto; }
+.dlp-view-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .06));
+  border-radius: 14px;
+}
+.dlp-view-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 18px; }
+
+.dlp-loading { padding: 28px; text-align: center; font-size: 13px; color: var(--text-tertiary, #86868b); }
+.dlp-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 34px 16px; text-align: center; }
+.dlp-empty-title { font-size: 13px; font-weight: 600; color: var(--text-secondary, #6e6e73); }
+.dlp-empty-hint { font-size: 12px; color: var(--text-tertiary, #86868b); }
+
+/* ---------------- 通用控件 ---------------- */
+
+.dlp-check,
+.dlp-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary, #6e6e73);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dlp-check input,
+.dlp-radio input { margin: 0; accent-color: var(--primary-color, #0a84ff); }
+.dlp-check.inline { margin-right: 4px; }
+.dlp-label { font-size: 12px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+.dlp-grow { flex: 1; }
+.dlp-hint { font-size: 11.5px; color: var(--text-tertiary, #86868b); }
+.dlp-warn { font-size: 11.5px; color: #b26a00; }
+.dlp-ok { font-size: 11.5px; color: #1d7f3a; }
+
+.dlp-input,
+.dlp-select {
+  min-width: 0;
+  font-size: 12px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .12));
+  border-radius: 8px;
+  background: var(--bg-primary, #fff);
+  color: var(--text-primary, #1d1d1f);
+  outline: none;
+}
+.dlp-input:focus { border-color: var(--primary-color, #0a84ff); }
+.dlp-input-num { width: 74px; }
+.dlp-select { padding: 5px 7px; }
+
+.dlp-view-card .dl-btn.sm { font-size: 11.5px; padding: 4px 9px; border-radius: 7px; }
+.dlp-view-card .dl-btn.danger { background: rgba(255, 59, 48, .12); color: #d70015; }
+.dlp-view-card .dl-btn.danger:hover { background: rgba(255, 59, 48, .2); }
+
+/* ---------------- 重复清理 ---------------- */
+
+.dlp-dup-toolbar,
+.dlp-dup-modebar,
+.dlp-dup-actionbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dlp-dup-toolbar { margin-bottom: 10px; }
+.dlp-dup-wasted { margin-left: auto; font-size: 12px; color: var(--text-tertiary, #86868b); }
+.dlp-dup-modebar {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--bg-secondary, #f5f5f7);
+}
+.dlp-mode-hint { font-size: 11.5px; color: var(--text-tertiary, #86868b); }
+.dlp-dup-actionbar {
+  padding: 8px 0;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-color, rgba(0, 0, 0, .07));
+}
+.dlp-dup-count { font-size: 12px; color: var(--text-secondary, #6e6e73); }
+.dlp-dup-group {
+  margin-bottom: 10px;
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .08));
+  border-radius: 12px;
+  overflow: hidden;
+}
+.dlp-dup-ghead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-secondary, #f5f5f7);
+}
+.dlp-dup-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-dup-size,
+.dlp-dup-waste { font-size: 11.5px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+.dlp-dup-waste { color: #b26a00; }
+.dlp-dup-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-color, rgba(0, 0, 0, .05));
+  font-size: 12px;
+}
+.dlp-dup-file.keep { background: rgba(52, 199, 89, .07); }
+.dlp-dup-tag { min-width: 26px; font-size: 10.5px; color: #1d7f3a; }
+.dlp-dup-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary, #6e6e73);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-dup-filemeta { font-size: 11px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+
+.dlp-near,
+.dlp-trash { margin-top: 16px; padding: 12px; border-radius: 12px; background: var(--bg-secondary, #f5f5f7); }
+.dlp-sec-title { font-size: 12.5px; font-weight: 700; color: var(--text-primary, #1d1d1f); margin-bottom: 4px; }
+.dlp-sec-hint { font-size: 11.5px; color: var(--text-tertiary, #86868b); margin-bottom: 8px; }
+.dlp-near-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--text-secondary, #6e6e73);
+}
+.dlp-trash-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-color, rgba(0, 0, 0, .05));
+}
+.dlp-trash-row:last-child { border-bottom: 0; }
+.dlp-trash-at { color: var(--text-secondary, #6e6e73); }
+.dlp-trash-stat { margin-left: auto; color: var(--text-tertiary, #86868b); }
+.dlp-trash-age { color: var(--text-tertiary, #86868b); }
+
+/* ---------------- 版本族 ---------------- */
+
+.dlp-ver-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-tertiary, #86868b);
+}
+.dlp-ver-group {
+  margin-bottom: 10px;
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .08));
+  border-radius: 12px;
+  overflow: hidden;
+}
+.dlp-ver-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-secondary, #f5f5f7);
+}
+.dlp-ver-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-ver-count,
+.dlp-ver-total { font-size: 11.5px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+.dlp-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color, rgba(0, 0, 0, .05));
+}
+.dlp-ver-row.latest { background: rgba(10, 132, 255, .05); }
+.dlp-ver-idx { width: 26px; font-size: 11px; font-weight: 700; color: var(--text-tertiary, #86868b); }
+.dlp-ver-main { flex: 1; min-width: 0; }
+.dlp-ver-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-ver-path {
+  font-size: 11px;
+  color: var(--text-tertiary, #86868b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-ver-meta { font-size: 11px; color: var(--text-tertiary, #86868b); text-align: right; white-space: nowrap; }
+.dlp-ver-actions { flex: 0 0 auto; display: flex; gap: 4px; }
+
+/* ---------------- 整理向导 ---------------- */
+
+.dlp-wiz-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 12px;
+  background: var(--bg-tertiary, #eef1f6);
+  border-radius: 12px;
+}
+.dlp-wiz-tab {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary, #6e6e73);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.dlp-wiz-tab.active {
+  background: var(--bg-primary, #fff);
+  color: var(--text-primary, #1d1d1f);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+}
+.dlp-wiz-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.dlp-roots { display: flex; flex-direction: column; gap: 8px; }
+.dlp-root-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .08));
+  border-radius: 10px;
+  font-size: 12px;
+}
+.dlp-root-row.missing { opacity: .7; }
+.dlp-root-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-root-docs { font-size: 11.5px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+.dlp-desk-source {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-secondary, #6e6e73);
+  background: var(--bg-secondary, #f5f5f7);
+  border-radius: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-desk-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-tertiary, #86868b);
+}
+.dlp-desk-list { display: flex; flex-direction: column; gap: 10px; }
+.dlp-desk-group {
+  border: 1px solid var(--border-color, rgba(0, 0, 0, .08));
+  border-radius: 12px;
+  overflow: hidden;
+}
+.dlp-desk-ghead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--bg-secondary, #f5f5f7);
+}
+.dlp-desk-gname { font-size: 12.5px; font-weight: 700; color: var(--text-primary, #1d1d1f); }
+.dlp-desk-gstat { margin-left: auto; font-size: 11.5px; color: var(--text-tertiary, #86868b); }
+.dlp-desk-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-color, rgba(0, 0, 0, .05));
+  font-size: 12px;
+}
+.dlp-desk-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-desk-target {
+  max-width: 38%;
+  font-size: 11.5px;
+  color: var(--text-secondary, #6e6e73);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-desk-size { font-size: 11px; color: var(--text-tertiary, #86868b); white-space: nowrap; }
+
+.dlp-rules { display: flex; flex-direction: column; gap: 8px; }
+.dlp-rule-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr .9fr 1.1fr 1.1fr 74px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+/* ---------------- 暗色适配 ---------------- */
+
+[data-theme="dark"] .dlp-searchbar,
+[data-theme="dark"] .dlp-view-card { background: #2c2c2e; border-color: rgba(255, 255, 255, .08); }
+[data-theme="dark"] .dlp-sr-name,
+[data-theme="dark"] .dlp-dup-name,
+[data-theme="dark"] .dlp-ver-name,
+[data-theme="dark"] .dlp-ver-file,
+[data-theme="dark"] .dlp-root-path,
+[data-theme="dark"] .dlp-desk-gname,
+[data-theme="dark"] .dlp-desk-name,
+[data-theme="dark"] .dlp-sec-title { color: #f5f5f7; }
+[data-theme="dark"] .dlp-search-input,
+[data-theme="dark"] .dlp-input,
+[data-theme="dark"] .dlp-select { color: #f5f5f7; }
+[data-theme="dark"] .dlp-search-sel,
+[data-theme="dark"] .dlp-input,
+[data-theme="dark"] .dlp-select,
+[data-theme="dark"] .dlp-dup-ghead,
+[data-theme="dark"] .dlp-ver-head,
+[data-theme="dark"] .dlp-desk-ghead,
+[data-theme="dark"] .dlp-wiz-tab.active { background: #3a3a3c; border-color: rgba(255, 255, 255, .08); }
+[data-theme="dark"] .dlp-wiz-tabs,
+[data-theme="dark"] .dlp-dup-modebar,
+[data-theme="dark"] .dlp-near,
+[data-theme="dark"] .dlp-trash,
+[data-theme="dark"] .dlp-desk-source { background: rgba(120, 120, 128, .2); }
+[data-theme="dark"] .dlp-sr:hover { background: rgba(120, 120, 128, .26); }
+[data-theme="dark"] .dlp-sr-path,
+[data-theme="dark"] .dlp-sr-snippet,
+[data-theme="dark"] .dlp-dup-path,
+[data-theme="dark"] .dlp-ver-path,
+[data-theme="dark"] .dlp-desk-source { color: #a1a1a6; }
+[data-theme="dark"] .dlp-dup-file,
+[data-theme="dark"] .dlp-ver-row,
+[data-theme="dark"] .dlp-desk-item,
+[data-theme="dark"] .dlp-trash-row { border-top-color: rgba(255, 255, 255, .06); }

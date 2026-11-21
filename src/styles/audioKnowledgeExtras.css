@@ -1,0 +1,47 @@
+/* ============================================================
+   音频知识视图增强：正文预览点击编辑 / 转写可选中复制 / 逐句播放高亮
+   ============================================================ */
+
+/* 转写文本可选中复制（body 默认 user-select:none，需在此显式放开） */
+.ak-transcript,
+.ak-transcript p {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* 句子可点击播放 */
+.ak-transcript p {
+  cursor: pointer;
+  border-radius: 8px;
+  transition: color .3s ease, background .15s ease;
+}
+.ak-transcript p:hover {
+  background: var(--bg-secondary);
+}
+.ak-transcript p.ak-sentence-active {
+  color: var(--text-primary);
+  background: var(--primary-light, rgba(10,132,255,.1));
+  box-shadow: inset 3px 0 0 var(--primary-color, #0a84ff);
+}
+
+/* 正文预览：只读 3 行，点击打开全屏编辑器 */
+.ak-inline-edit { margin: 0 0 22px; }
+.ak-inline-edit-body {
+  display: block; width: 100%; box-sizing: border-box;
+  font: inherit; font-size: 13.5px; line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 0.5px solid var(--border-color);
+  border-radius: 12px;
+  padding: 10px 14px;
+  resize: none; outline: none; cursor: pointer;
+  min-height: calc(1.6em * 3 + 20px);
+  max-height: calc(1.6em * 3 + 20px);
+  overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.ak-inline-edit-body::placeholder { color: var(--text-tertiary); }
+.ak-inline-edit-body:hover {
+  border-color: var(--primary-color, #0a84ff);
+  box-shadow: 0 0 0 3px var(--primary-light, rgba(10,132,255,.1));
+}

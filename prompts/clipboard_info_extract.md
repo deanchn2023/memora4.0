@@ -23,7 +23,17 @@
 - `{{id}}` → {{name}}（{{type}}）
 {{/each}}
 
-# 自定义分类
+# 分类（category，只能从下列分组中选）
+
+默认分类（可直接使用）：
+- `product`：**产品知识** —— 产品能力、技术方案、测试方案、模型能力、功能说明、技术规格、竞品对比等可长期复用的知识型内容
+- `meeting`：会议记录
+- `feedback`：问题反馈（问题/bug/报错）
+- `task`：待办任务
+- `idea`：想法创意
+- `general`：其他（确实无法归类时）
+
+用户自定义分类（优先级高于默认分类，命中时用其 key）：
 {{#each custom_categories}}
 - **{{@key}}**：{{this.label}}
 {{/each}}
@@ -41,9 +51,39 @@
 
 **不保存**：
 - 闲聊/问候/应答/情绪表达
-- 纯 URL/代码片段
+- 纯 URL / 纯本地路径 / 代码片段（含 `file://` 本地文件链接、"~/..."、"/Users/..."、"C:\..."）
 - 无实质内容的短句
 - 仅观点/态度表达
+- 只言片语：单条结论、单个数字/配置/参数、一句通知、一个报错、一个文件名
+
+---
+
+# 记事本准入硬门控（note_eligible，最高优先级）
+
+记事本只收录**信息量大、语义完整、可长期复用**的内容。必须**同时**满足以下全部条件，才允许 `note_eligible=true`：
+
+1. **字数硬门槛**：原文有效正文（剔除 URL、纯符号、空白后）的实际信息字数 **≥ 200 字**。
+   - 只言片语、一两句话的通知、单条结论/数字/配置、短问答 —— 即使语义能读懂，也一律 `note_eligible=false`。
+2. **SMART 完整性**：内容完整自足，对照 SMART 五要素：
+   - **S（具体明确）与 R（与用户工作相关）必须满足**；
+   - M / A / T 至多缺 1 项，即 `smart_level` 只能是 `smart_full` 或 `smart_partial`；
+   - `smart_insufficient`（缺 3 项以上、零散碎片）→ 一律 `note_eligible=false`。
+3. **拿不准就拒绝**：把内容单独拿出来看，若无法完整理解"背景 + 事项 + 关键细节"，一律 `note_eligible=false`（宁可漏收，不收碎片）。
+4. **语义通顺 ≠ 记事完整**：句子能读懂不代表能进记事本。以下一律 `note_eligible=false`：
+   - 一个链接 / 一个本地路径（如 `file:///Users/xxx/index.html`）、一段报错、一段代码
+   - 单条结论或进度通报（"服务已上线"、"接口调通了"）
+   - 只有清单标题或几个要点词、缺少背景说明与结论的骨架
+   - 单条参数 / 配置（"超时设成 30 秒"），脱离上下文无法复用
+5. **产品知识归类**：产品能力、技术方案、测试方案、模型能力、技术规格、竞品对比等知识型内容，分类应选 `product`，不要退化为 `general`。
+
+## LLM 改写（note_content）
+
+- `note_eligible=true` 时，把原文**改写整理**为一篇通顺、结构化的完整记事本正文，写入 `note_content`：
+  - **≥ 200 字**；完整保留原文中的事实、数字、日期、人名、产品名、结论；
+  - 允许重组语序、划分要点、补全语句连贯性，但**严禁添加原文没有的事实**；缺失信息用"（需确认XXX）"标注，不许编造；
+  - 不要写入"（从剪贴板N次复制…）"之类的来源说明。
+- `note_eligible=false` 时，`note_content=null`，并在 `note_reject_reason` 填写 ≤30 字原因（如：有效字数不足200 / 内容零散SMART不全 / 只言片语）。
+- 注意：准入门控只决定**是否写入记事本**；记忆类字段（summary / key_points / persons 等）仍照常提取。
 
 ---
 
@@ -136,10 +176,13 @@
   "trace_id": "__TRACE_ID__",
   "title": "≤20字提炼标题",
   "description": "优化后的描述",
+  "note_eligible": true/false,
+  "note_content": "准入通过时：改写后的完整记事本正文（≥200字）；不满足准入时为 null",
+  "note_reject_reason": "note_eligible=false 时填 ≤30字原因；否则为 null",
   "tags": ["工作", "客户"],
   "linked_persons": ["命中的高频人物名"],
   "linked_projects": ["命中的活跃项目名"],
-  "category": "自定义分类key或null",
+  "category": "默认分类 key（product|meeting|feedback|task|idea|general）或自定义分类 key；无法归类填 general",
   "smart_level": "smart_full|smart_partial|smart_insufficient",
   "smart_missing": ["缺失的SMART要素"],
   "smart_optimized": true/false,
@@ -170,6 +213,10 @@
 
 # 硬性规则
 - 只输出纯 JSON
+- **note_eligible 必须按「记事本准入硬门控」判定**：有效信息字数 <200 或 smart_level=smart_insufficient 时必须为 false，无例外
+- **category 只能取默认分类（product/meeting/feedback/task/idea/general）或上方自定义分类的 key**，禁止自造分类
+- **纯链接（含 file://）、纯本地路径、单条结论/配置、清单骨架等只言片语必须 note_eligible=false**，即使语义可读
+- **note_eligible=true 时 note_content 必须是 ≥200 字的改写正文（事实零新增）；note_eligible=false 时 note_content 必须为 null**
 - title 必须是提炼标题，不是原文截断
 - summary 必须是提炼后的摘要，严禁原文截断。要求：≤50字、概括核心信息、语句通顺
 - smart_level 和 smart_missing 必须填写，对所有提取的记忆执行 SMART 评估

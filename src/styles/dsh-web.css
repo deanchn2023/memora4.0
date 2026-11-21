@@ -1,0 +1,315 @@
+/* ============================================================
+   原生 dsh Web 工作台（v3.6 起替代旧聊天 UI）
+   仅消费 Memora 全局 CSS 变量，明暗主题自动跟随
+   ============================================================ */
+
+/* webview 容器：填满 AI 助手视图（.ai-assistant-view 为纵向 flex） */
+.dsh-web-frame {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+
+.dsh-webview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: var(--bg-primary);
+}
+
+/* 三态遮罩：加载 / 失败 / 未配 Key */
+.dsh-web-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  background: var(--bg-primary);
+  text-align: center;
+  animation: dsh-web-fade-in 0.25s ease;
+}
+
+@keyframes dsh-web-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.dsh-web-loading-title,
+.dsh-web-error-title,
+.dsh-web-nokey-title {
+  margin: 6px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dsh-web-loading-hint,
+.dsh-web-error-msg,
+.dsh-web-nokey-desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.dsh-web-error-icon,
+.dsh-web-nokey-icon {
+  font-size: 34px;
+  line-height: 1;
+}
+
+.dsh-web-error-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* 遮罩按钮：与 Memora .btn 体系同风格，但独立命名避免耦合 */
+.dsh-web-btn {
+  padding: 8px 20px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+}
+
+.dsh-web-btn:hover {
+  background: var(--border-light);
+}
+
+.dsh-web-btn:active {
+  transform: scale(0.97);
+}
+
+.dsh-web-btn.primary {
+  background: var(--primary-color);
+  border-color: transparent;
+  color: #fff;
+}
+
+.dsh-web-btn.primary:hover {
+  background: var(--primary-hover);
+}
+
+/* 加载 spinner */
+.dsh-web-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border-color);
+  border-top-color: var(--primary-color);
+  animation: dsh-web-spin 0.8s linear infinite;
+}
+
+@keyframes dsh-web-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ============================================================
+   设置面板 → dsh 运行时版本区（内置 / overlay 升级 / 一键升级）
+   ============================================================ */
+
+.dsh-runtime-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.dsh-runtime-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dsh-runtime-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dsh-runtime-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.dsh-runtime-badge.builtin {
+  background: var(--border-color);
+  color: var(--text-secondary);
+}
+
+.dsh-runtime-badge.overlay {
+  background: var(--primary-light);
+  color: var(--primary-color);
+}
+
+.dsh-runtime-rows {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dsh-runtime-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dsh-runtime-row span {
+  color: var(--text-secondary);
+}
+
+.dsh-runtime-row b {
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 镜像源下拉：位于 .form-row（非 .form-group）内，需补齐与其他表单控件一致的样式 */
+.dsh-runtime-box .form-row {
+  gap: 8px;
+  align-items: stretch;
+}
+
+#dshRegistrySelect {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 36px 10px 14px;
+  border: 1.5px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8a8e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+#dshRegistrySelect:hover {
+  border-color: var(--text-secondary);
+}
+
+#dshRegistrySelect:focus {
+  outline: none;
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px var(--primary-glow);
+}
+
+#dshRestoreBuiltinBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dsh-upgrade-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dsh-upgrade-actions .btn {
+  flex: 1;
+}
+
+/* 升级进度 */
+.dsh-upgrade-progress {
+  margin-top: 12px;
+}
+
+.dsh-upgrade-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-color);
+  overflow: hidden;
+  position: relative;
+}
+
+.dsh-upgrade-bar-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 40%;
+  border-radius: 3px;
+  background: var(--primary-color);
+  opacity: 0;
+  transition: opacity 0.2s ease, background-color 0.2s ease;
+}
+
+/* 不定进度（停服 / 下载 / 切换 / 重启） */
+.dsh-upgrade-bar-fill.indeterminate {
+  opacity: 1;
+  animation: dsh-upgrade-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes dsh-upgrade-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+}
+
+.dsh-upgrade-bar-fill.done {
+  opacity: 1;
+  width: 100%;
+  animation: none;
+  transform: none;
+  background: var(--success, #34c759);
+}
+
+.dsh-upgrade-bar-fill.error {
+  opacity: 1;
+  width: 100%;
+  animation: none;
+  transform: none;
+  background: var(--danger, #ff3b30);
+}
+
+.dsh-upgrade-log {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-runtime-hint {
+  display: block;
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}

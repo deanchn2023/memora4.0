@@ -2,6 +2,13 @@ node_modules/
 dist/
 .DS_Store
 *.log
+# 本地配置（含真实密钥，随包另发，不入库）
+build/app-config.json
+# 随包 Node 运行时（单个 108MB，超出 GitHub 单文件上限）
+vendor/darwin-arm64/
+# 本地 IDE / 设计素材大文件
+.trae/
+docs/desktop-pet/video/
 # 用户数据文件不应打包进 ASAR
 src/scripts/memory/memories.json
 src/scripts/memory/entity-graph.json

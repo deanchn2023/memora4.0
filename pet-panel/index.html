@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';" />
+  <title>小忆</title>
+  <link rel="stylesheet" href="panel.css" />
+  <link rel="stylesheet" href="panel-search.css" />
+  <link rel="stylesheet" href="panel-avatar.css" />
+  <link rel="stylesheet" href="panel-chat.css" />
+  <link rel="stylesheet" href="panel-chat-modes.css" />
+  <link rel="stylesheet" href="panel-chat-responsive.css" />
+  <link rel="stylesheet" href="panel-doubao.css" />
+</head>
+<body>
+
+<!-- 内联图标 sprite：不引外部资源，符合 CSP -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="g-brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7A6BF5" /><stop offset="1" stop-color="#A08CFF" />
+    </linearGradient>
+  </defs>
+  <symbol id="i-ava" viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="12" fill="url(#g-brand)" />
+    <circle cx="20" cy="6.5" r="2.3" fill="#fff" opacity=".95" />
+    <path d="M20 9v3.2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".75" />
+    <circle cx="13.5" cy="14.6" r="2.1" fill="#FFCFDD" opacity=".75" />
+    <circle cx="26.5" cy="14.6" r="2.1" fill="#FFCFDD" opacity=".75" />
+    <circle cx="15.4" cy="20.4" r="2.35" fill="#392E8C" /><circle cx="16.1" cy="19.7" r=".75" fill="#fff" />
+    <circle cx="24.6" cy="20.4" r="2.35" fill="#392E8C" /><circle cx="25.3" cy="19.7" r=".75" fill="#fff" />
+    <path d="M15.2 26.2q4.8 4.4 9.6 0" stroke="#392E8C" stroke-width="2.1" fill="none" stroke-linecap="round" />
+  </symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" /></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.8-3.8" /></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" /></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z" /></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" /></symbol>
+  <symbol id="i-sheet" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 10h16M4 15h16M10 4v16M15 4v16" /></symbol>
+  <symbol id="i-slide" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4M8.5 12.5l2.5-2.5 2 2L16 9" /></symbol>
+  <symbol id="i-pdf" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M8.5 15.5v-3h1.4a1.1 1.1 0 0 1 0 2.2H8.5M12.8 12.5v3M12.8 12.5h1.3M16.5 12.5h-1.5v3h1.5a1.5 1.5 0 0 0 0-3z" /></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.4h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></symbol>
+</svg>
+
+<div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <span class="ava" aria-hidden="true"><img class="ava-img" data-pet-ava alt="" draggable="false" /></span>
+        <div class="brand-txt">
+          <div class="nm">小忆 <span class="live"><i></i>在线</span></div>
+        </div>
+      </div>
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-tab="chat">对话</button>
+        <button class="tab" data-tab="search">文件检索</button>
+        <button class="tab" data-tab="doubao">豆包任务列表</button>
+      </nav>
+      <div class="window-actions">
+        <button class="icon-btn" id="minBtn" title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" /></svg>
+        </button>
+        <button class="icon-btn" id="maxBtn" title="最大化" aria-label="最大化">
+          <svg class="ico-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1.2" /></svg>
+          <svg class="ico-restore" viewBox="0 0 12 12" aria-hidden="true" hidden><rect x="2.5" y="4" width="5.5" height="5.5" rx="1.2" /><path d="M4.6 3.4v-.2a1.2 1.2 0 0 1 1.2-1.2h3a1.2 1.2 0 0 1 1.2 1.2v3a1.2 1.2 0 0 1-1.2 1.2h-.2" /></svg>
+        </button>
+        <button class="icon-btn" id="closeBtn" title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 对话 -->
+    <section class="view active" id="viewChat">
+      <div class="list chat-scroll" id="chatList"></div>
+      <div class="composer chat-composer">
+        <div class="chat-hint" id="chatHint" hidden></div>
+        <div class="chat-box">
+          <div class="mode-menu" id="modeMenu" hidden></div>
+          <textarea id="chatInput" rows="1" placeholder="翻译、术语、润色，直接问…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="db-attach-chips chat-attach-chips" id="chatAttachments" hidden></div>
+          <div class="chat-box-row">
+            <button class="ghost-sm" id="newSessionBtn" type="button">
+              <svg aria-hidden="true"><use href="#i-plus" /></svg>新会话
+            </button>
+            <button class="ghost-sm mode-btn quick" id="modeBtn" type="button" title="快速问答：直连模型；点击切换对话类型">快速问答</button>
+            <button class="ghost-sm" id="chatPickFiles" type="button" hidden>＋文件</button>
+            <span class="spacer"></span>
+            <button class="ghost-sm" id="stopBtn" type="button" hidden>停止</button>
+            <button class="send-btn muted" id="sendBtn" type="button" title="发送" aria-label="发送">
+              <svg aria-hidden="true"><use href="#i-send" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 文件检索：本机文件 + 豆包归档/产物，上列表 + 下输入卡（与对话页同构，切换不跳动） -->
+    <section class="view" id="viewSearch">
+      <div class="list" id="searchList"></div>
+      <div class="composer">
+        <div class="hint" id="searchHint">输入关键词检索豆包归档、产物与本机文件 · 记录保留 7 天</div>
+        <div class="search-row">
+          <input id="searchInput" type="text" placeholder="输入文件名、产物名或任务关键词，回车检索…" autocomplete="off" />
+          <button class="ghost search-go" id="searchBtn" title="检索">检索</button>
+        </div>
+        <div class="search-filters">
+          <select id="sourceSelect" title="检索来源">
+            <option value="all">全部来源</option>
+            <option value="doubao">豆包工作</option>
+            <option value="local">本机文件</option>
+          </select>
+          <select id="scopeSelect" title="本机检索范围">
+            <option value="all">整机</option>
+            <option value="home">主目录</option>
+            <option value="authorized">授权目录</option>
+          </select>
+        </div>
+        <div class="footer-path">
+          <div class="path-text" id="searchFooter"></div>
+          <div class="footer-actions">
+            <button class="ghost" data-act="open">打开</button>
+            <button class="ghost" data-act="reveal">定位</button>
+            <button class="ghost" data-act="copy">复制路径</button>
+            <button class="ghost" data-act="give">交给小忆</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 豆包任务：CLI 任务与桌面端输出物 -->
+    <section class="view" id="viewDoubao">
+      <div class="db-pane" id="doubaoTaskPane">
+        <div class="db-tabs" id="doubaoListTabs" role="tablist">
+          <button class="db-tab active" type="button" data-list="desktop" role="tab" aria-selected="true">豆包任务列表</button>
+          <button class="db-tab" type="button" data-list="cli" role="tab" aria-selected="false">小忆任务列表</button>
+        </div>
+        <div class="list" id="doubaoTaskList"></div>
+      </div>
+
+      <!-- 搜索筛选在上，连接状态与说明固定在底部 -->
+      <div class="composer db-filter-composer">
+        <div class="db-toolbar">
+          <input id="doubaoTaskQuery" class="db-search" type="text" placeholder="搜索任务标题…" autocomplete="off" />
+          <select id="doubaoTaskStatus" title="任务状态">
+            <option value="all">全部状态</option>
+            <option value="running">执行中</option>
+            <option value="waiting_approval">待授权</option>
+            <option value="done">已完成</option>
+            <option value="failed">失败</option>
+            <option value="canceled">已取消</option>
+          </select>
+          <select id="doubaoTaskArchived" title="归档状态">
+            <option value="all">全部</option>
+            <option value="active">未归档</option>
+            <option value="archived">已归档</option>
+          </select>
+          <select id="doubaoTaskSort" title="排序">
+            <option value="time-desc" selected>时间：晚 → 早</option>
+            <option value="time-asc">时间：早 → 晚</option>
+            <option value="name-asc">名称：A → Z</option>
+            <option value="name-desc">名称：Z → A</option>
+          </select>
+        </div>
+        <div class="db-status-wrap" id="doubaoStatus"></div>
+        <div class="hint" id="doubaoHint">交给豆包执行 · 产物自动归档到文档库</div>
+      </div>
+
+      <!-- 任务提交已合并到「对话 · 豆包工作」，此页只保留任务列表 -->
+      <div class="composer" id="doubaoComposer" hidden>
+        <input id="doubaoTitle" class="line-input" type="text" placeholder="任务标题（可选）" autocomplete="off" />
+        <textarea id="doubaoPrompt" rows="2" placeholder="描述任务，例如：把这份纪要整理成周报，并生成一份 PPT"></textarea>
+        <div class="db-attach-row">
+          <button class="ghost db-attach-pick" id="doubaoPickFiles">＋ 添加文件</button>
+          <div class="db-attach-chips" id="doubaoAttachments" hidden></div>
+        </div>
+        <div class="composer-actions">
+          <select id="doubaoPermission" title="权限模式">
+            <option value="always_allow">工作区自动允许</option>
+            <option value="ask_risky">高风险时询问</option>
+            <option value="ask_always">每次都询问</option>
+          </select>
+          <span class="spacer"></span>
+          <button class="ghost" id="doubaoRefresh">刷新</button>
+          <button class="primary" id="doubaoRunBtn">交给豆包…</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 豆包执行确认 -->
+    <div class="overlay hidden" id="doubaoConfirmOverlay">
+      <div class="dialog">
+        <h3 id="doubaoConfirmTitle">确认交给豆包执行</h3>
+        <p class="meta" id="doubaoConfirmMeta"></p>
+        <p class="path" id="doubaoConfirmPath"></p>
+        <p class="meta" id="doubaoConfirmPrompt"></p>
+        <div class="dialog-actions">
+          <button class="ghost" id="doubaoConfirmCancel">取消</button>
+          <button class="primary" id="doubaoConfirmRun">开始执行</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="panel-markdown.js"></script>
+  <script src="panel-avatar.js"></script>
+  <script src="panel-chat-dom.js"></script>
+  <script src="panel-chat-render.js"></script>
+  <script src="panel-chat-modes.js"></script>
+  <script src="panel-chat-welcome.js"></script>
+  <script src="panel-chat-recent.js"></script>
+  <script src="panel-chat-doubao.js"></script>
+  <script src="panel-chat-task.js"></script>
+  <script src="panel-chat-paste.js"></script>
+  <script src="panel-chat.js"></script>
+  <script src="panel-search-history.js"></script>
+  <script src="panel-search-items.js"></script>
+  <script src="panel-search.js"></script>
+  <script src="panel-doubao-ui.js"></script>
+  <script src="panel-doubao-attach.js"></script>
+  <script src="panel-doubao-tasks.js"></script>
+  <script src="panel-doubao.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

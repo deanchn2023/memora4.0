@@ -1,7 +1,7 @@
 {
   "name": "memora",
-  "version": "3.2.0",
-  "description": "忆境 Memora - AI驱动的个人记忆与事项管理助手",
+  "version": "3.7.4",
+  "description": "Memora Vault - AI驱动的个人记忆与事项管理助手",
   "main": "main.js",
   "bin": {
     "memora": "bin/memora.js"
@@ -18,7 +18,31 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.183",
-    "@deepseek-ai/dsh": "^0.1.5-rc.2",
+    "@deepseek-ai/cordis-plugin-group": "^1.0.2",
+    "@deepseek-ai/dsh": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-anonymous-user-id": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-attachment": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-authorization": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-bash-local": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-code-runtime": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-compaction": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-fs": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-hook-protocol": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-jobs": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-output-retention": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-sandbox": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-sdk-protocol": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-session-persistence": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-session-query": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-session-telemetry": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-session-title-llm": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-settings": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-shell": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-spill": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-subagent-in-process-driver": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-util-time": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-util-workspace-path": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-workflow": "^0.1.5-rc.2",
     "@xenova/transformers": "^2.17.2",
     "@zvec/zvec": "^0.5.0",
     "adm-zip": "^0.5.17",
@@ -35,8 +59,8 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.memora.app",
-    "productName": "Memora",
+    "appId": "com.memoravault.app",
+    "productName": "Memora Vault",
     "mac": {
       "category": "public.app-category.productivity",
       "target": [
@@ -55,7 +79,8 @@
       "gatekeeperAssess": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Memora 需要访问麦克风以进行语音输入和实时语音识别。",
-        "NSCameraUsageDescription": "Memora 需要访问摄像头以进行专注度检测。"
+        "NSCameraUsageDescription": "Memora 需要访问摄像头以进行专注度检测。",
+        "NSAppSleepDisabled": true
       }
     },
     "win": {
@@ -83,9 +108,29 @@
       "shortcutName": "Memora"
     },
     "asar": true,
+    "npmRebuild": false,
+    "extraResources": [
+      {
+        "from": "build/app-config.json",
+        "to": "app-config.json"
+      },
+      {
+        "from": "bin/memora",
+        "to": "bin/memora"
+      },
+      {
+        "from": "vendor/lib",
+        "to": "app.asar.unpacked/vendor/lib"
+      }
+    ],
     "asarUnpack": [
       "scripts/**",
       "resources/**",
+      "vendor/**",
+      "src/mcp/**",
+      "src/gateway/**",
+      "main-process/doubao-cli/**",
+      "node_modules/**",
       "node_modules/@anthropic-ai/claude-agent-sdk/**",
       "node_modules/@anthropic-ai/claude-agent-sdk-*/**",
       "node_modules/@zvec/**",
@@ -96,7 +141,13 @@
       "main.js",
       "preload.js",
       "auditLogger.js",
+      "bin/**",
       "clipboard/**",
+      "dsh/**",
+      "vendor/**",
+      "main-process/**",
+      "pet/**",
+      "pet-panel/**",
       "src/**",
       "scripts/**",
       "prompts/**",

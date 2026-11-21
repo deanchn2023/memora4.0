@@ -1,0 +1,459 @@
+/* 桌面宠物渲染层 —— 设计基准 220×300，整体按 pet.scale 等比缩放 */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  /* 禁止系统默认右键菜单以外的任何原生 UI；光标由命中区控制 */
+  cursor: default;
+}
+
+#stage {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 220px;
+  height: 300px;
+  overflow: visible;
+  /* 整体缩放（猫身/面板/气泡同步）：窗口尺寸由主进程按 pet.scale 同步 resize */
+  --pet-scale: 1;
+  transform: scale(var(--pet-scale));
+  transform-origin: 0 100%;
+  transition: transform 180ms ease;
+}
+
+/* ─────────── 猫身命中区（176×176，锚定窗口底部居中） ─────────── */
+
+#cat {
+  position: absolute;
+  left: 22px;
+  bottom: 14px;
+  width: 176px;
+  height: 176px;
+  cursor: grab;
+}
+
+#cat:active {
+  cursor: grabbing;
+}
+
+#catWrap {
+  position: absolute;
+  inset: 0;
+  /* 指针靠近时朝指针一侧轻微转身/靠近；抓取时叠加抬升与摆动 */
+  transform-origin: 50% 88%;
+  transform: scale(var(--cat-hover-scale, 1))
+             rotate(calc(var(--pet-tilt, 0deg) + var(--grab-angle, 0deg)))
+             translateX(var(--pet-shift, 0px))
+             translateY(var(--grab-lift, 0px));
+  transition: transform 160ms ease;
+  will-change: transform;
+}
+
+#catAnim {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 85%;
+  animation: pet-breathe 3s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* 双图层交叉淡入：换图不白闪 */
+.sprite-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+  user-drag: none;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.sprite-layer.show {
+  opacity: 1;
+}
+
+.cat-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 104px;
+  height: 16px;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.28) 0%, rgba(0, 0, 0, 0) 70%);
+  filter: blur(2px);
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+/* 睡眠 Zzz */
+.zzz {
+  position: absolute;
+  right: 18px;
+  top: 8px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.zzz span {
+  font-family: -apple-system, "PingFang SC", sans-serif;
+  font-weight: 700;
+  color: rgba(122, 142, 172, 0.9);
+  animation: pet-zzz 2.4s ease-in-out infinite;
+}
+
+.zzz span:nth-child(2) { animation-delay: 0.3s; }
+.zzz span:nth-child(3) { animation-delay: 0.6s; }
+
+/* ─────────── 悬停快捷面板 ─────────── */
+
+.qa-panel {
+  position: absolute;
+  left: 22px;
+  bottom: 198px; /* 猫顶 190 + 8px 间隙 */
+  width: 176px;
+  height: 60px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 18px;
+  background: rgba(28, 28, 30, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 0.5px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+  transition: opacity 120ms ease, transform 120ms ease;
+  z-index: 5;
+}
+
+.qa-panel[hidden] {
+  display: none;
+}
+
+.qa-panel.show {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.qa-btn {
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.92);
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, transform 100ms ease, color 120ms ease;
+}
+
+.qa-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.qa-btn:active {
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* ─────────── 状态气泡 ─────────── */
+
+.bubble {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  max-width: 200px;
+  padding: 7px 13px;
+  transform: translateX(-50%) translateY(4px);
+  border-radius: 14px;
+  background: rgba(255, 255, 251, 0.96);
+  color: #3a3430;
+  font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  border: 0.5px solid rgba(0, 0, 0, 0.06);
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+  pointer-events: none; /* 状态气泡只看不点 */
+  z-index: 6;
+}
+
+.bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  transform: translateX(-50%) rotate(45deg);
+  background: rgba(255, 255, 251, 0.96);
+  border-right: 0.5px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.06);
+}
+
+/* 面板收起时气泡贴近猫顶 */
+.bubble.near {
+  top: auto;
+  bottom: 198px;
+}
+
+.bubble.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* ─────────── 待办 chip（唯一可点气泡形态） ─────────── */
+
+.task-chip {
+  position: absolute;
+  left: 50%;
+  bottom: 264px; /* 悬停快捷面板之上，避免遮挡 */
+  max-width: 200px;
+  padding: 7px 13px;
+  border: 0.5px solid rgba(90, 77, 211, 0.28);
+  border-radius: 14px;
+  background: rgba(255, 255, 251, 0.98);
+  color: #2c2750;
+  font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(90, 77, 211, 0.16);
+  transform: translateX(-50%) translateY(4px);
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+  pointer-events: auto; /* 可点：chip 可见时窗口会临时扩高 */
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.task-chip::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  transform: translateX(-50%) rotate(45deg);
+  background: rgba(255, 255, 251, 0.98);
+  border-right: 0.5px solid rgba(90, 77, 211, 0.28);
+  border-bottom: 0.5px solid rgba(90, 77, 211, 0.28);
+}
+
+.task-chip.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ─────────── 状态动作（持续态/瞬时态） ─────────── */
+
+/* 思考：轻微歪头摆动 */
+#stage[data-state="thinking"] #catAnim {
+  animation: pet-tilt 2.2s ease-in-out infinite;
+}
+
+/* 专注：呼吸放慢放浅 */
+#stage[data-state="focus"] #catAnim {
+  animation: pet-breathe-focus 4.2s ease-in-out infinite;
+}
+
+/* 连接中：缓慢上浮 + 呼吸（等待握手） */
+#stage[data-state="connecting"] #catAnim {
+  animation: pet-connecting 2.4s ease-in-out infinite;
+}
+
+/* 工具执行：小幅度前倾点头（敲爪节奏） */
+#stage[data-state="working"] #catAnim {
+  animation: pet-working 1.1s ease-in-out infinite;
+}
+
+/* 输出回答：轻微上下弹跳（说话节奏） */
+#stage[data-state="speaking"] #catAnim {
+  animation: pet-speaking 1.3s ease-in-out infinite;
+}
+
+/* 等待授权：先礼貌举爪小跳一次，随后保持静止等待 */
+#stage[data-state="asking"] #catAnim {
+  animation: pet-asking 2.6s ease-in-out infinite;
+}
+
+/* 出错：轻微左右颤抖（提示用户查看） */
+#stage[data-state="error"] #catAnim {
+  animation: pet-error 0.7s ease-in-out infinite;
+}
+
+/* 子代理：轻快左右摇摆（分身跑动、主猫指挥） */
+#stage[data-state="subagent"] #catAnim {
+  animation: pet-subagent 1.8s ease-in-out infinite;
+}
+
+/* 睡眠：静止 */
+#stage[data-state="sleep"] #catAnim {
+  animation: none;
+  transform: scale(0.98);
+}
+
+/* ─────────── 观望 / 抓取 ─────────── */
+
+/* 观望中：呼吸更轻，身体尽量不动，头部朝向交给贴图表达 */
+#stage[data-look="1"] #catAnim {
+  animation-name: pet-breathe-soft;
+  animation-duration: 4s;
+}
+
+/* 抓取（被提起）：关闭呼吸，抬升与摆动由 JS 变量驱动 */
+#stage[data-grab="1"] #catAnim {
+  animation: none;
+}
+
+#stage[data-grab="1"] #catWrap {
+  transition: transform 90ms ease-out;
+}
+
+#stage[data-grab="1"] .cat-shadow {
+  opacity: 0;
+  transform: translateX(-50%) scale(0.7);
+}
+
+/* 松手落地回弹 */
+#stage[data-drop="1"] #catAnim {
+  animation: pet-drop 320ms cubic-bezier(.2, .9, .3, 1);
+}
+
+/* 瞬时态一次性反馈（由 JS 打完即移除 class） */
+#stage.flash-notify #catAnim {
+  animation: pet-notify 520ms ease-in-out;
+}
+
+#stage.flash-happy #catAnim {
+  animation: pet-happy 600ms ease-in-out;
+}
+
+@keyframes pet-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.025, 1.03); }
+}
+
+@keyframes pet-breathe-soft {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.012, 1.016); }
+}
+
+@keyframes pet-drop {
+  0% { transform: translateY(-3px) scale(1.02, 0.98); }
+  45% { transform: translateY(2px) scale(0.98, 1.03); }
+  70% { transform: translateY(-1px) scale(1.01, 0.99); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+
+@keyframes pet-breathe-focus {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.012, 1.015); }
+}
+
+@keyframes pet-tilt {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-5deg) translateY(-2px); }
+}
+
+@keyframes pet-connecting {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-5px) scale(1.015, 1.02); }
+}
+
+@keyframes pet-working {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(1.5px) rotate(0.8deg); }
+  50% { transform: translateY(0) rotate(0deg); }
+  75% { transform: translateY(1.5px) rotate(-0.8deg); }
+}
+
+@keyframes pet-speaking {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-4px) scale(1.01, 1.02); }
+}
+
+@keyframes pet-asking {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  12% { transform: translateY(-4px) rotate(2deg) scale(1.02); }
+  24% { transform: translateY(0) scale(1, 1); }
+  70% { transform: translateY(0) scale(1, 1); }
+}
+
+@keyframes pet-error {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  20% { transform: translateX(-2.5px) rotate(-1.5deg); }
+  40% { transform: translateX(2.5px) rotate(1.5deg); }
+  60% { transform: translateX(-2px) rotate(-1deg); }
+  80% { transform: translateX(2px) rotate(1deg); }
+}
+
+@keyframes pet-subagent {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  25% { transform: rotate(-2deg) translateY(-2px); }
+  75% { transform: rotate(2deg) translateY(-2px); }
+}
+
+@keyframes pet-notify {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(9deg) translateY(-7px); }
+  50% { transform: rotate(-6deg) translateY(-3px); }
+  75% { transform: rotate(4deg) translateY(-5px); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes pet-happy {
+  0% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-12px) scale(1.05); }
+  55% { transform: translateY(0) scale(0.98, 1.03); }
+  75% { transform: translateY(-5px) scale(1.02); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes pet-zzz {
+  0% { opacity: 0; transform: translateY(4px) scale(0.8); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-10px) scale(1.1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #catAnim,
+  .zzz span {
+    animation: none !important;
+  }
+  /* 切图与抓取位移直接跳变，不做过渡 */
+  .sprite-layer,
+  #catWrap,
+  .cat-shadow {
+    transition: none !important;
+  }
+}

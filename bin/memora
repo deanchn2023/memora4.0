@@ -1,0 +1,24 @@
+#!/bin/sh
+# Memora CLI 启动器（打包版）
+# 用应用自带的 Electron 以 Node 运行时执行 asar 内的 bin/memora.js，
+# 不依赖系统是否安装 node。安装位置：<App>.app/Contents/Resources/bin/memora
+# 支持通过软链接调用（如 /usr/local/bin/memora）
+set -e
+
+# 解析软链接，定位脚本真实位置
+SCRIPT="$0"
+while [ -L "$SCRIPT" ]; do
+  LINK_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")" && pwd)"
+  TARGET_LINK="$(readlink "$SCRIPT")"
+  case "$TARGET_LINK" in
+    /*) SCRIPT="$TARGET_LINK" ;;
+    *)  SCRIPT="$LINK_DIR/$TARGET_LINK" ;;
+  esac
+done
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")" && pwd)"
+CONTENTS="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+
+APP_EXE="$CONTENTS/MacOS/Memora Vault"
+CLI_JS="$CONTENTS/Resources/app.asar/bin/memora.js"
+export ELECTRON_RUN_AS_NODE=1
+exec "$APP_EXE" "$CLI_JS" "$@"

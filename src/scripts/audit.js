@@ -78,6 +78,7 @@ const Audit = {
       const moduleLabels = {
         clipboard_analysis: '📋 剪贴板分析',
         clipboard_memory: '🧠 剪贴板记忆',
+        clipboard_laya: '🏷️ Laya 标签',
         analyze_task: '✅ 任务分析',
         analyze_clipboard: '📋 剪贴板识别',
         estimate_duration: '⏱️ 时间预估',
@@ -227,6 +228,7 @@ const Audit = {
     const moduleLabels = {
       clipboard_analysis: '📋 剪贴板分析',
       clipboard_memory: '🧠 记忆提取',
+      clipboard_laya: '🏷️ Laya 标签',
       analyze_task: '✅ 任务分析',
       analyze_clipboard: '📋 剪贴板识别',
       estimate_duration: '⏱️ 时间预估',
@@ -254,6 +256,7 @@ const Audit = {
       const tokenStr = r.tokens?.total_tokens ? r.tokens.total_tokens.toLocaleString() : '-';
       const latencyStr = r.latencyMs ? `${r.latencyMs}ms` : '-';
       const modLabel = moduleLabels[r.module] || r.module;
+      const preview = this._previewText(r.input?.userPromptPreview || '');
 
       return `<tr class="audit-log-row" data-id="${r.id}">
         <td class="audit-cell-time" title="${ts.toLocaleString('zh-CN')}">${timeStr}</td>
@@ -261,7 +264,7 @@ const Audit = {
         <td class="audit-cell-status ${statusClass}">${statusText} ${r.output?.status || '-'}</td>
         <td class="audit-cell-tokens">${tokenStr}</td>
         <td class="audit-cell-latency">${latencyStr}</td>
-        <td class="audit-cell-preview" title="${this._escHtml(r.input?.userPromptPreview || '')}">${this._escHtml((r.input?.userPromptPreview || '').substring(0, 50))}</td>
+        <td class="audit-cell-preview" title="${this._escAttr(preview)}">${this._escHtml(preview.substring(0, 50))}</td>
       </tr>`;
     }).join('');
 
@@ -362,5 +365,31 @@ const Audit = {
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+  },
+
+  // title 等属性值必须额外转义引号，否则内容中的 " 会截断属性、破坏表格结构
+  _escAttr(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  },
+
+  // 审计预览：剪贴板可能抓到 HTML 源码，这里提取可读文字，避免整列显示标签
+  _previewText(raw) {
+    const s = String(raw || '');
+    // 含标签起始（含被截断、未闭合的情况）才按 HTML 处理
+    if (!/(^|[\s>])<[a-zA-Z!/]/.test(s)) return s.replace(/\s+/g, ' ').trim();
+    let text = '';
+    try {
+      const doc = new DOMParser().parseFromString(s, 'text/html');
+      text = doc.body ? doc.body.textContent : '';
+    } catch (_) {}
+    if (!text || !text.trim()) {
+      text = s.replace(/<[^>]*>?/g, ' '); // 兜底：连未闭合的标签一起剥离
+    }
+    return text.replace(/\s+/g, ' ').trim() || '[HTML 内容]';
   },
 };

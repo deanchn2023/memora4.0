@@ -30,10 +30,49 @@ const Store = {
       autoAnalyze: true
     },
     calendar: {
-      syncEnabled: true,
+      syncEnabled: false,
       calendarName: 'TaskFlow'
     },
-    localContextEnabled: true
+    localContextEnabled: true,
+    // 语音知识跟随：录音中识别问题并自动推送答案（默认关闭）
+    knowledgeFollow: false,
+    // 知识跟随引擎：doubao=豆包 CLI（默认，低推理强度）| dsh=DSH 极简模式
+    knowledgeFollowEngine: 'doubao',
+    // 待办是否额外写入系统日历（默认关闭，仅保存在 Memora 内）
+    syncSystemCalendar: false,
+    // 记事本：排序 / 分页 / 入口隐藏
+    notebook: {
+      sort: 'created',            // created=创建时间倒序 | updated=修改时间倒序 | pinned=收藏置顶 | manual=自定义拖拽排序
+      pageSize: 20,
+      hideExploreTabs: true       // 持久隐藏「知识 / 资产 / 洞察」标签（不删功能，仅隐藏入口）
+    },
+    // 保险库（私密区域）：默认免密、明文隔离；下列项仅作用于「加密会话 / 高敏条目」
+    vault: {
+      rootDir: '',               // 独立加密根；'' = 传统 userData/vault（镜像，主进程权威）
+      defaultEncrypt: true,      // 保险箱内新建/导入默认加密（新硬策略）
+      autoLockEnabled: true,      // 加密会话闲置超时自动锁定
+      idleTimeout: 300,           // 闲置锁定时长（秒），默认 5 分钟
+      lockOnLeave: true,          // 切换到其他主视图时立即锁定加密会话
+      enableTouchID: true,        // 允许 Touch ID 快捷解锁加密会话
+      sensitiveSuggestion: true   // 命中报价/合同等关键词时建议加密（不自动加密）
+    }
+  },
+
+  /**
+   * 深合并设置：普通对象递归合并；数组整体替换；null/undefined 不覆盖默认值。
+   * 保证老用户持久化的局部 vault 块不会把新增字段（如 rootDir）抹成 undefined。
+   */
+  _deepMergeSettings(base, stored) {
+    const isPlain = v => v && typeof v === 'object' && !Array.isArray(v);
+    if (!isPlain(base) || !isPlain(stored)) return stored === undefined ? base : stored;
+    const out = Object.assign({}, base);
+    for (const key of Object.keys(stored)) {
+      const sv = stored[key];
+      if (sv === null || sv === undefined) continue;
+      if (isPlain(base[key]) && isPlain(sv)) out[key] = this._deepMergeSettings(base[key], sv);
+      else out[key] = sv;
+    }
+    return out;
   },
 
   getTasks() {
@@ -248,7 +287,7 @@ const Store = {
   getSettings() {
     try {
       const data = localStorage.getItem(this.SETTINGS_KEY);
-      return data ? { ...this.defaultSettings, ...JSON.parse(data) } : this.defaultSettings;
+      return data ? this._deepMergeSettings(this.defaultSettings, JSON.parse(data)) : this.defaultSettings;
     } catch (error) {
       console.error('获取设置失败:', error);
       return this.defaultSettings;
@@ -292,6 +331,10 @@ const Store = {
   savePomodoroState(state) {
     try {
       localStorage.setItem(this.POMODORO_KEY, JSON.stringify(state));
+      // 桌面宠物「小忆」：运行态变化时事件上报（专注/空闲表情），宠物未启动时主进程自动忽略
+      try {
+        window.electronAPI?.petPomodoroState?.({ isRunning: !!state.isRunning, type: state.type || 'work' });
+      } catch (_) {}
       return true;
     } catch (error) {
       console.error('保存番茄钟状态失败:', error);

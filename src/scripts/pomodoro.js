@@ -178,7 +178,7 @@ const Pomodoro = {
     const runningDot = document.getElementById('collapsedRunningDot');
     if (runningDot) runningDot.classList.toggle('active', this.state.isRunning);
     
-    document.title = `${display} - 忆境 Memora`;
+    document.title = `${display} - Memora Vault`;
   },
 
   updateButton() {

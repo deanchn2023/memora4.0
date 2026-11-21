@@ -1,3 +1,71 @@
+// ============================================================
+// 标签分级体系（收敛 / 归一 / 精简）
+// 标签来源：LLM 分析生成 + SMART 状态标签 + 手动添加
+// ============================================================
+// 系统内部标签：不出现在侧边栏标签云
+const TAG_SYSTEM = new Set(['clipboard-image', 'auto-saved', '自动保存']);
+
+// 标签分组（展示顺序即数组顺序），每组内为「规范标签」
+const TAG_GROUPS = [
+  { id: 'status', label: '状态', tags: [
+    'SMART', '待完善', '信息不全'
+  ]},
+  { id: 'collab', label: '工作协作', tags: [
+    '工作', '会议', '待办', '项目', '审批', '流程', '跟进', '整改', '考核', '飞书', '通知'
+  ]},
+  { id: 'business', label: '客户商务', tags: [
+    '客户', '商机', '销售', '报价', '合同', '商务', '投标', '售前', 'CRM', 'SOW', '价格', '财务'
+  ]},
+  { id: 'auto', label: '汽车质量', tags: [
+    '审核', '交付文件', '技术协议', '质量', '需求', '测试', '图纸', 'D表', 'KU8', '车机', '合规', '汽车行业'
+  ]},
+  { id: 'tech', label: '技术产品', tags: [
+    '技术', '产品', 'AI', '配置', 'MCP', 'Agent', '技术方案', '火山引擎', '豆包', '模型',
+    '数据库', 'API', '数据', '前端', '自动化', '算法', '知识库', 'HiAgent', 'OpenCV', 'DeepSeek'
+  ]},
+];
+
+// 别名 → 规范标签（key 一律小写、折叠空白）
+const TAG_ALIASES = {
+  // —— 大小写/写法归一 ——
+  opencv: 'OpenCV', trae: 'TRAE', hiagent: 'HiAgent', voicescale: 'VoiceScale',
+  smartdiag: 'SmartDiag', ppt: 'PPT', 'ai agent': 'Agent', aiagent: 'Agent',
+  smart: 'SMART',
+  // —— 工作协作 ——
+  审批流: '审批', 审批流程: '审批', 工作流程: '流程',
+  会议纪要: '会议', 问题整改: '整改', 销售考核: '考核',
+  销售跟进: '跟进', 客户跟进: '跟进', 客户拜访: '跟进',
+  // —— 客户商务 ——
+  客户沟通: '客户', 客户关系: '客户', 客户管理: '客户', 客户协同: '客户',
+  客户反馈: '客户', 汽车客户: '客户', 商机跟踪: '商机',
+  销售数据: '销售', 销售提醒: '销售',
+  // —— 汽车质量 ——
+  文档审核: '审核', 一致性审核: '审核', ai审核: '审核', d表审核: '审核',
+  图纸审核: '审核', 审核报告: '审核', 审查: '审核',
+  交付: '交付文件', 交付物: '交付文件',
+  质量问题: '质量', 产品需求: '需求', 需求上报: '需求',
+  测试方案: '测试', 测试执行台: '测试', 车机测试: '测试', 测试跟进: '测试',
+  技术条件: '技术协议', 图纸解析: '图纸', 机械图纸: '图纸', d表明细: 'D表',
+  // —— 技术产品 ——
+  技术问题: '技术', 技术调研: '技术', 技术文档: '技术', 技术支持: '技术', 技术升级: '技术',
+  技术配置: '配置', 模型配置: '配置', 环境配置: '配置', 网络配置: '配置', 管理员配置: '配置',
+  大模型: '模型', ai模型: '模型', 三方模型: '模型', 第三方模型: '模型',
+  自定义模型: '模型', 方舟模型: '模型', 豆包模型服务: '模型', 模型对比: '模型',
+  人工智能: 'AI', aigc: 'AI', ai大模型: 'AI',
+  产品设计: '产品', 产品文档: '产品', 产品知识: '产品', 产品改进: '产品',
+  产品动态: '产品', 产品定义: '产品',
+  知识库运营: '知识库',
+  数据看板: '数据', 数据分析: '数据', 智能问数: '数据', 数据表: '数据',
+  火山方舟: '火山引擎', 方舟: '火山引擎',
+};
+
+// 派生索引：规范标签(小写) → 规范标签
+const TAG_CANON_INDEX = {};
+TAG_GROUPS.forEach(g => g.tags.forEach(t => { TAG_CANON_INDEX[t.toLowerCase()] = t; }));
+
+// 每组折叠态默认展示条数
+const TAG_COLLAPSED_LIMIT = 5;
+
 const App = {
   pendingClipboardTask: null,
   editingTask: null,
@@ -32,6 +100,8 @@ const App = {
   _noteEditor: null,         // 新建/编辑笔记富文本编辑器实例
   _noteEditorMode: 'add',    // 笔记编辑器模式：'add' 或 'edit'
   _noteEditorTargetId: null, // 编辑笔记时的目标 ID
+  _localGateActive: false,   // 本地登录门控态：登录弹窗不可关闭
+  _localGateTimer: null,     // 启动门控延迟判定（等主进程 autoLogin 恢复）
   // 对话会话管理
   _chatSessions: [],        // 所有对话会话
   _activeSessionId: null,   // 当前活跃的会话ID
@@ -41,6 +111,14 @@ const App = {
   _parallelMode: false,             // 并行模式开关
   _activeParallelTasks: new Map(),   // taskId → { mode, cardEl, contentEl, statusEl, timerEl, completed }
   _taskStreamRegistered: false,      // task:stream 监听器是否已注册
+
+  // 记事本分页状态
+  _notePageSize: 20,                // 每页显示条数
+  _noteDisplayLimit: 20,            // 当前已显示条数上限
+  _noteAllNotes: [],                // 当前分类/搜索的全部笔记缓存
+  _noteCurrentCategory: 'all',      // 当前分类
+  _noteIsSearching: false,          // 是否正在搜索模式
+  _noteScrollHandler: null,         // 滚动加载监听器引用
 
   init() {
     console.log('[App] init() starting...');
@@ -63,6 +141,9 @@ const App = {
 
     // 加载设置（包括本地上下文开关等）
     this._settings = Store.getSettings();
+
+    // 持久隐藏「知识 / 资产 / 洞察」标签（不随视图切换恢复）
+    this._applyExploreTabHide();
     
     try {
       Pomodoro.init();
@@ -71,7 +152,29 @@ const App = {
     } catch (e) {
       console.error('[App] Pomodoro.init() failed:', e);
     }
-    
+
+    // 桌面宠物「小忆」：动作唤起桥接（内部自带 try/catch 与能力探测）
+    try {
+      this._setupPetBridge();
+    } catch (e) {
+      console.error('[App] _setupPetBridge() failed:', e);
+    }
+
+    // 桌宠设置开关：元素静态存在于 index.html，在全局启动阶段即完成绑定，
+    // 不依赖设置-外观页的懒加载渲染（主题网格等后续步骤报错也不会导致开关失灵）
+    try {
+      this._bindPetSettings();
+    } catch (e) {
+      console.error('[App] _bindPetSettings() failed:', e);
+    }
+
+    // 原生 dsh Web 工作台：webview/遮罩/主题桥/升级交互（v3.6 起替代旧聊天 UI）
+    try {
+      this._setupDshWorkbench();
+    } catch (e) {
+      console.error('[App] _setupDshWorkbench() failed:', e);
+    }
+
     try {
       Calendar.init();
       console.log('[App] Calendar.init() completed');
@@ -172,6 +275,8 @@ const App = {
         window.electronAPI.onAuthChanged((data) => {
           console.log('[App] Auth state changed:', data.isLoggedIn ? 'logged in' : 'logged out');
           this._updateOrgUI(data);
+          // 本地登录门控：登录成功立即解锁；注销后若仍有本地用户则重新上锁
+          this._enforceLocalAuthGate();
           if (data.isLoggedIn) {
             this._updateConfigServerHints(true);
             // 登录成功后注册设备并启动同步
@@ -228,6 +333,11 @@ const App = {
     } catch (e) {
       // ignore
     }
+
+    // 本地登录门控：已注册本地用户则打开 App 必须先登录；未注册则零干扰直入。
+    // 延迟 400ms 判定，给主进程 autoLogin（记住登录态恢复）留出窗口，避免恢复成功时登录弹窗闪现。
+    clearTimeout(this._localGateTimer);
+    this._localGateTimer = setTimeout(() => this._enforceLocalAuthGate(), 400);
     
     setTimeout(() => this.updateInitTest(''), 2000);
     console.log('[App] init() finished');
@@ -268,9 +378,28 @@ const App = {
     } catch (error) {
       console.error('[App] Database sync failed:', error);
     }
-    
+
+    // 小忆执行结果回写：主进程改任务后立即合并 agent 字段，
+    // 避免被每 5 分钟一次的批量同步整体覆盖
+    try {
+      window.electronAPI?.onAgentTaskChanged?.((data) => this._applyAgentTaskChange(data));
+    } catch (error) {
+      console.error('[App] Agent task change subscribe failed:', error);
+    }
+
     // 定期同步数据到数据库（每5分钟）
     this.dbSyncTimer = setInterval(() => this.syncToDatabase(), 5 * 60 * 1000);
+  },
+
+  /** 小忆执行结果回写：仅合并 agent / agentIntent，不覆盖用户对其他字段的编辑 */
+  _applyAgentTaskChange(data) {
+    if (!data || !data.taskId) return;
+    const patch = {};
+    if (Object.prototype.hasOwnProperty.call(data, 'agent')) patch.agent = data.agent;
+    if (Object.prototype.hasOwnProperty.call(data, 'agentIntent')) patch.agentIntent = data.agentIntent;
+    if (!Object.keys(patch).length) return;
+    if (!Store.updateTask(data.taskId, patch)) return;
+    this.renderTaskList();
   },
 
   // 同步 localStorage 数据到数据库
@@ -307,6 +436,8 @@ const App = {
     document.querySelectorAll('[id$="Overlay"]:not(.hidden), [id$="Modal"]:not(.hidden)').forEach(el => {
       el.classList.add('hidden');
     });
+    // 本地登录门控不允许被紧急重置绕过
+    if (this._localGateActive) document.getElementById('loginModal')?.classList.remove('hidden');
     console.log('[Emergency] UI reset — all modals/overlays hidden');
   },
 
@@ -345,7 +476,7 @@ const App = {
 
   bindEvents() {
     document.getElementById('addTaskBtn')?.addEventListener('click', () => this.showTaskModal());
-    document.getElementById('voiceInputBtn')?.addEventListener('click', () => this._toggleMainVoiceInput());
+    document.getElementById('voiceInputBtn')?.addEventListener('click', () => window.VoiceCapture?.open());
     
     document.getElementById('createTaskBtn')?.addEventListener('click', () => this.createTaskFromClipboard());
     document.getElementById('editTaskBtn')?.addEventListener('click', () => this.editClipboardTask());
@@ -354,7 +485,7 @@ const App = {
     document.getElementById('saveToMemoryBtn')?.addEventListener('click', () => this.saveClipboardToMemory());
     document.getElementById('saveAsQuestionBtn')?.addEventListener('click', () => this.saveClipboardAsQuestion());
     
-    document.getElementById('closeModal')?.addEventListener('click', () => this.hideTaskModal());
+    document.getElementById('taskComposeBack')?.addEventListener('click', () => this.hideTaskModal());
     document.getElementById('cancelTask')?.addEventListener('click', () => this.hideTaskModal());
     document.getElementById('saveTask')?.addEventListener('click', () => this.saveTask());
 
@@ -414,13 +545,6 @@ const App = {
       // 填充专家选择列表
       if (e.target.value === 'ai_scheduled') {
         this._populateExpertSelect();
-        // AI 小助手模式默认取消同步日历
-        const syncCal = document.getElementById('syncCalendar');
-        if (syncCal) syncCal.checked = false;
-      } else {
-        // 手动待办模式默认勾选同步日历
-        const syncCal = document.getElementById('syncCalendar');
-        if (syncCal) syncCal.checked = true;
       }
     });
     
@@ -431,17 +555,20 @@ const App = {
     });
     document.getElementById('recurrenceEndDate')?.addEventListener('change', () => {});
     
-    document.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideTaskModal());
+    // 任务表单已迁移到主内容区 #taskComposeView，无遮罩；此绑定仅保留对旧弹窗的兼容（不存在则不绑定）
+    document.querySelector('#taskModal .modal-overlay')?.addEventListener('click', () => this.hideTaskModal());
     
     document.addEventListener('showTaskModal', (e) => this.showTaskModal(e.detail));
     
     // 初始化 AI 任务输入富文本编辑器
     const aiEditorContainer = document.getElementById('aiTaskInputEditor');
     if (aiEditorContainer && window.RichEditor) {
+      // 录音指示器上方的编辑区：高度按整个屏幕高度的 20%，保证录音过程中可直接编辑
+      const aiEditorMinH = Math.round((window.innerHeight || 800) * 0.2);
       this._aiTaskEditor = new window.RichEditor(aiEditorContainer, {
         placeholder: '输入描述，例如：明天下午给客户发报价... 按 Tab 键 AI 续写 ✨',
-        minHeight: 160,
-        maxHeight: 400,
+        minHeight: aiEditorMinH,
+        maxHeight: Math.max(400, aiEditorMinH),
         compact: false,
       });
     }
@@ -539,6 +666,7 @@ const App = {
     document.getElementById('resetPromptBtn')?.addEventListener('click', () => this.resetAIPrompt());
     document.getElementById('clearClipboardHashesBtn')?.addEventListener('click', () => this.clearClipboardHashes());
     document.getElementById('clearAPIKeyBtn')?.addEventListener('click', () => this.clearAPIKey());
+    document.getElementById('resetAPIConfigBtn')?.addEventListener('click', () => this.resetAPIConfig());
     document.getElementById('testLLMBtn')?.addEventListener('click', () => this._testLLMConnection('lowvol'));
     document.getElementById('testHighvolLLMBtn')?.addEventListener('click', () => this._testLLMConnection('highvol'));
     document.getElementById('testCCBtn')?.addEventListener('click', () => this._testCCConnection());
@@ -919,6 +1047,11 @@ const App = {
       if (e.target.classList.contains('note-checkbox')) { e.preventDefault(); return; }
       this._dragNoteId = item.dataset.id;
       this._dragNoteCategory = item.dataset.category;
+      // 多选拖拽：拖动的卡片在勾选集合内时，整批一起拖动（叠加到目标即批量合并）
+      const checkedIds = [...document.querySelectorAll('.note-checkbox:checked')]
+        .map(cb => cb.closest('.note-item')?.dataset.id)
+        .filter(Boolean);
+      this._dragNoteIds = checkedIds.includes(item.dataset.id) ? checkedIds : [item.dataset.id];
       item.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', item.dataset.id);
@@ -926,7 +1059,8 @@ const App = {
       const category = item.querySelector('.note-category')?.textContent || '';
       const ghost = document.createElement('div');
       ghost.className = 'note-drag-ghost';
-      ghost.innerHTML = `<span class="ghost-category">${category}</span><span class="ghost-title">${title}</span>`;
+      const dragCount = this._dragNoteIds.length;
+      ghost.innerHTML = `<span class="ghost-category">${category}</span><span class="ghost-title">${title}${dragCount > 1 ? ` · 等 ${dragCount} 条` : ''}</span>`;
       document.body.appendChild(ghost);
       e.dataTransfer.setDragImage(ghost, 8, 12);
       requestAnimationFrame(() => {
@@ -939,54 +1073,109 @@ const App = {
       if (!item) return;
       item.classList.remove('dragging', 'dragging-active');
       this._dragNoteId = null;
+      this._dragNoteIds = null;
       this._dragNoteCategory = null;
+      this._dropMode = null;
+      this._dropTargetId = null;
+      this._clearNoteDropMarkers();
       document.querySelectorAll('.category-item, .category-item-wrapper').forEach(c => {
         c.classList.remove('drop-target', 'drop-hover');
       });
-      document.querySelectorAll('.note-item.merge-drop-target').forEach(n => {
-        n.classList.remove('merge-drop-target');
-      });
     });
 
-    // 笔记项之间拖拽合并：dragover / dragenter / dragleave / drop
+    // 笔记项拖拽：上沿=插到前 / 下沿=插到后 / 中部=合并为一个（按住 Option 仍创建文件夹）
     document.getElementById('notebookList')?.addEventListener('dragover', (e) => {
+      const list = e.currentTarget;
+      if (!this._dragNoteId) return;
+      const dragIds = this._dragNoteIds || [this._dragNoteId];
       const targetItem = e.target.closest('.note-item[draggable="true"]');
-      if (!targetItem || !this._dragNoteId) return;
-      // 不能拖到自己身上
-      if (targetItem.dataset.id === this._dragNoteId) return;
       e.preventDefault();
       e.stopPropagation();
-      e.dataTransfer.dropEffect = 'merge';
-    });
-    document.getElementById('notebookList')?.addEventListener('dragenter', (e) => {
-      const targetItem = e.target.closest('.note-item[draggable="true"]');
-      if (!targetItem || !this._dragNoteId) return;
-      if (targetItem.dataset.id === this._dragNoteId) return;
-      e.preventDefault();
-      // 清除之前的高亮
-      document.querySelectorAll('.note-item.merge-drop-target').forEach(n => {
-        if (n !== targetItem) n.classList.remove('merge-drop-target');
-      });
-      targetItem.classList.add('merge-drop-target');
-    });
-    document.getElementById('notebookList')?.addEventListener('dragleave', (e) => {
-      const targetItem = e.target.closest('.note-item[draggable="true"]');
-      if (!targetItem) return;
-      // 只在真正离开元素时移除高亮（不是进入子元素）
+
+      if (!targetItem || dragIds.includes(targetItem.dataset.id)) {
+        // 落在空白或拖拽集合自身上方：单条拖拽时允许插入到列表末尾
+        this._clearNoteDropMarkers();
+        if (dragIds.length > 1) {
+          this._dropMode = null;
+          this._dropTargetId = null;
+          e.dataTransfer.dropEffect = 'move';
+          return;
+        }
+        const items = [...list.querySelectorAll('.note-item')].filter(n => n.dataset.id !== this._dragNoteId);
+        const last = items[items.length - 1];
+        if (last && e.clientY > last.getBoundingClientRect().bottom + 2) {
+          this._dropMode = 'after';
+          this._dropTargetId = last.dataset.id;
+          last.classList.add('drop-after');
+        } else {
+          this._dropMode = null;
+          this._dropTargetId = null;
+        }
+        e.dataTransfer.dropEffect = 'move';
+        return;
+      }
+
       const rect = targetItem.getBoundingClientRect();
-      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-        targetItem.classList.remove('merge-drop-target');
+      const y = e.clientY - rect.top;
+      const h = rect.height;
+      this._clearNoteDropMarkers();
+
+      // 多选拖拽只支持叠加合并（插入位置对多条没有明确语义）
+      if (dragIds.length > 1 || (y >= h * 0.28 && y <= h * 0.72)) {
+        this._dropMode = 'merge';
+        this._dropTargetId = targetItem.dataset.id;
+        targetItem.classList.add('merge-drop-target');
+      } else if (y < h * 0.28) {
+        this._dropMode = 'before';
+        this._dropTargetId = targetItem.dataset.id;
+        targetItem.classList.add('drop-before');
+      } else {
+        this._dropMode = 'after';
+        this._dropTargetId = targetItem.dataset.id;
+        targetItem.classList.add('drop-after');
+      }
+      e.dataTransfer.dropEffect = 'move';
+    });
+
+    document.getElementById('notebookList')?.addEventListener('dragleave', (e) => {
+      const list = e.currentTarget;
+      if (!list.contains(e.relatedTarget)) {
+        this._clearNoteDropMarkers();
+        this._dropMode = null;
+        this._dropTargetId = null;
       }
     });
+
     document.getElementById('notebookList')?.addEventListener('drop', async (e) => {
-      const targetItem = e.target.closest('.note-item[draggable="true"]');
-      if (!targetItem || !this._dragNoteId) return;
-      const targetId = targetItem.dataset.id;
-      if (targetId === this._dragNoteId) return;
+      if (!this._dragNoteId) return;
+      const mode = this._dropMode;
+      const targetId = this._dropTargetId;
+      const sourceId = this._dragNoteId;
+      const sourceIds = this._dragNoteIds || [sourceId];
+      const altKey = e.altKey;
       e.preventDefault();
       e.stopPropagation();
-      targetItem.classList.remove('merge-drop-target');
-      await this.mergeNotes(this._dragNoteId, targetId);
+      this._clearNoteDropMarkers();
+      this._dropMode = null;
+      this._dropTargetId = null;
+      this._dragNoteIds = null;
+      if (!mode || !targetId || sourceIds.includes(targetId)) return;
+      if (mode === 'merge') {
+        // 按住 Option 保留原「拖放中部创建文件夹」手势（仅单条来源）
+        if (altKey && sourceIds.length === 1) {
+          try {
+            await window.NoteCompose?.createFolderWith?.(sourceId, targetId);
+          } catch (err) {
+            console.error('create folder failed:', err);
+            this.showToast('合并文件夹失败', 'error');
+          }
+          return;
+        }
+        await window.NoteMerge?.mergeInto?.(targetId, sourceIds);
+        return;
+      }
+      if (sourceIds.length > 1) return;
+      await this._reorderNote(sourceId, targetId, mode);
     });
 
     // 笔记列表复选框事件委托
@@ -1234,7 +1423,10 @@ const App = {
         if (question === '__GENERATE_WEEKLY_REPORT__') {
           this.generateWeeklyReport();
         } else if (question) {
-          document.getElementById('aiChatInput').value = question;
+          // 旧聊天 UI 已下线（v3.6 起为原生 dsh Web 工作台），此分支仅作兜底
+          const legacyInput = document.getElementById('aiChatInput');
+          if (!legacyInput) return;
+          legacyInput.value = question;
           // 招投标和知识助手走 ADP，任务分析走本地 Agent
           this.sendAIMessage(category === 'bidding' || category === 'knowledge' ? 'adp' : 'agent');
         }
@@ -1264,7 +1456,68 @@ const App = {
         if (tabBtn) this.switchSettingsTab(tabBtn.dataset.tab);
       });
     });
-    
+
+    // 集成说明（已合并到「关于」）：一键复制配置 / 命令 / 网关地址
+    document.getElementById('aboutPanel')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.ig-copy');
+      if (!btn) return;
+      try {
+        let text = '';
+        if (btn.id === 'igGwCopy') {
+          text = document.getElementById('igGwUrl')?.textContent || '';
+        } else {
+          const pre = document.getElementById(btn.dataset.target);
+          if (pre) text = pre.innerText;
+        }
+        if (!text) return;
+        if (window.electronAPI?.writeClipboardText) await window.electronAPI.writeClipboardText(text);
+        else await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = '✓ 已复制';
+        btn.classList.add('ig-copied');
+        setTimeout(() => { btn.textContent = orig; btn.classList.remove('ig-copied'); }, 1600);
+      } catch (err) {
+        console.error('[About] copy failed:', err);
+      }
+    });
+
+    /* ===== 音频知识阅读视图事件 ===== */
+    document.getElementById('akBack')?.addEventListener('click', () => this._hideAudioKnowledge());
+    document.querySelectorAll('.ak-tab').forEach(t =>
+      t.addEventListener('click', () => this._akSwitchTab(t.dataset.akTab)));
+    document.getElementById('akBtnPlay')?.addEventListener('click', () => this._akTogglePlay());
+    document.getElementById('akBtnRewind')?.addEventListener('click', () => this._akSkip(-15));
+    document.getElementById('akBtnForward')?.addEventListener('click', () => this._akSkip(15));
+    document.getElementById('akBtnSpeed')?.addEventListener('click', () => this._akCycleSpeed());
+    document.getElementById('akProgress')?.addEventListener('click', (e) => this._akSeekByEvent(e));
+    document.getElementById('akTagAdd')?.addEventListener('click', () => this._akAddTag());
+    document.getElementById('akAppendAudioBtn')?.addEventListener('click', () => this._akGoAppendRecord());
+    document.getElementById('akSummaryGenBtn')?.addEventListener('click', () => this._akGenerateSummary(true));
+
+    const akAudio = document.getElementById('akAudio');
+    if (akAudio) {
+      akAudio.addEventListener('play', () => this._akSetPlayingUI(true));
+      akAudio.addEventListener('pause', () => this._akSetPlayingUI(false));
+      akAudio.addEventListener('ended', () => this._akSetPlayingUI(false));
+      akAudio.addEventListener('loadedmetadata', () => this._akResolveDuration());
+      akAudio.addEventListener('durationchange', () => this._akResolveDuration());
+      akAudio.addEventListener('timeupdate', () => {
+        // 无论能否取得时长，都更新当前时间
+        document.getElementById('akCurTime').textContent = this._akFmt(akAudio.currentTime);
+        const dur = this._akDuration;
+        if (dur > 0) this._akSetProgress(akAudio.currentTime, dur);
+      });
+      akAudio.addEventListener('progress', () => {
+        try {
+          const dur = this._akDuration;
+          if (akAudio.buffered.length && dur > 0) {
+            const end = akAudio.buffered.end(akAudio.buffered.length - 1);
+            document.getElementById('akBuffered').style.width = Math.min(100, end/dur*100) + '%';
+          }
+        } catch {}
+      });
+    }
+
     // Phase 3: Prompt 优化器
     document.getElementById('runOptimizerBtn')?.addEventListener('click', () => this.runPromptOptimizer());
 
@@ -1311,6 +1564,7 @@ const App = {
     });
     document.getElementById('batchSendToADP')?.addEventListener('click', () => this.sendSelectedNotesToADP());
     document.getElementById('batchDownloadMD')?.addEventListener('click', () => this.downloadSelectedNotes());
+    document.getElementById('batchMoveToSafe')?.addEventListener('click', () => this.moveSelectedNotesToSafe());
     document.getElementById('batchCancelSelect')?.addEventListener('click', () => {
       document.querySelectorAll('.note-checkbox').forEach(cb => {
         cb.checked = false;
@@ -1342,8 +1596,13 @@ const App = {
 
       const noteId = noteItem.dataset.id;
 
-      // 点击图片缩略图/预览图区域：不 toggle 预览，仅靠双击打开查看器
+      // 点击图片缩略图/预览图：图片笔记延迟单击进入编辑（延迟用于兼容双击查看大图）
       if (e.target.closest('.note-image-thumb') || e.target.closest('.note-preview-image')) {
+        const imgNote = (this._noteAllNotes || []).find(n => n.id === noteId);
+        if (imgNote && (imgNote.category === 'image' || imgNote.imagePath)) {
+          clearTimeout(this._noteImageClickTimer);
+          this._noteImageClickTimer = setTimeout(() => this.enterEditMode(noteId), 240);
+        }
         return;
       }
 
@@ -1352,6 +1611,14 @@ const App = {
       if (categorySpan) {
         e.stopPropagation();
         this.changeNoteCategory(noteId, categorySpan.dataset.category);
+        return;
+      }
+
+      // 置顶/收藏星标：独立处理并阻止冒泡，避免误触标题展开
+      const pinBtn = e.target.closest('.note-pin-btn');
+      if (pinBtn) {
+        e.stopPropagation();
+        this.togglePin(pinBtn.dataset.noteId);
         return;
       }
 
@@ -1369,8 +1636,8 @@ const App = {
         console.log('[App] Button clicked, action:', action, 'noteId:', noteId);
         
         switch(action) {
-          case 'edit':
-            this.editNote(noteId);
+          case 'pin':
+            this.togglePin(noteId);
             break;
           case 'convert':
             this.convertToTask(noteId);
@@ -1381,29 +1648,49 @@ const App = {
           case 'download':
             this.downloadNoteAsMarkdown(noteId);
             break;
+          case 'audio':
+            this.openAudioKnowledge(noteId);
+            break;
           case 'delete':
             this.deleteNote(noteId);
             break;
         }
       } 
-      // 如果点击的是预览内容区域，复制内容（编辑模式下不触发）
+      // 点击预览内容的复制按钮：仅在该按钮上复制
+      else if (e.target.classList.contains('note-preview-copy-btn') || e.target.closest('.note-preview-copy-btn')) {
+        const btn = e.target.classList.contains('note-preview-copy-btn') ? e.target : e.target.closest('.note-preview-copy-btn');
+        e.stopPropagation();
+        this.copyNoteFromPreview(btn.dataset.noteId);
+      }
+      // 点击预览内容区域：含录音则进入音频知识视图，否则进入编辑模式
       else if (previewContent) {
         e.stopPropagation();
         const isEditing = noteItem.querySelector('.note-rich-editor');
-        if (!isEditing) {
-          this.copyNoteFromPreview(noteId);
+        if (isEditing) return;
+        if (noteItem.querySelector('.note-btn-audio')) {
+          this.openAudioKnowledge(noteId);
+        } else {
+          this.enterEditMode(noteId);
         }
       }
       else {
         // 点击笔记项展开/收起预览（编辑模式下不折叠）
         const isEditing = noteItem.querySelector('.note-rich-editor');
         if (isEditing) return;
+        const note = (this._noteAllNotes || []).find(n => n.id === noteId);
+        // 图片笔记没有可读正文，预览无点击区域；直接进编辑器（编辑器内展示原图）
+        if (note && (note.category === 'image' || this._notePreviewHasNoText(note))) {
+          this.enterEditMode(noteId);
+          return;
+        }
         this.toggleNotePreview(noteId);
       }
     });
     
-    // 双击：图片笔记 → 全屏查看；文本笔记 → 编辑模式
+    // 双击：仅图片全屏查看（文本编辑已改为单击进入）
     document.getElementById('notebookList')?.addEventListener('dblclick', (e) => {
+      // 取消单击进编辑的延迟，避免双击同时触发编辑
+      clearTimeout(this._noteImageClickTimer);
       // 双击图片缩略图/预览图：全屏查看（无论笔记类型）
       const imageEl = e.target.closest('.note-image-thumb') || e.target.closest('.note-preview-image');
       if (imageEl) {
@@ -1423,13 +1710,6 @@ const App = {
         this.openImageModal(noteItem.dataset.id);
         return;
       }
-      // 双击文本预览内容：进入编辑模式
-      const previewContent = e.target.closest('.note-preview-content');
-      if (previewContent) {
-        e.stopPropagation();
-        const noteId = previewContent.dataset.noteId;
-        this.enterEditMode(noteId);
-      }
     });
   },
 
@@ -1437,6 +1717,8 @@ const App = {
 
   switchSettingsTab(tabName) {
     if (!tabName) return;
+    // 隐藏的标签不允许被任何路径打开，统一回退到 dsh（LLM 标签保留可用）
+    if (tabName === 'agent' || tabName === 'cc') tabName = 'dsh';
     document.querySelectorAll('.settings-tab').forEach(tab => tab.classList.remove('active'));
     const targetTab = document.querySelector(`[data-tab="${tabName}"]`);
     if (targetTab) targetTab.classList.add('active');
@@ -1454,7 +1736,7 @@ const App = {
       if (tabName === 'llm') this._loadApiConfig();
       if (tabName === 'agent') this._loadAdpConfig();
       if (tabName === 'cc') this._loadCCConfig();
-      if (tabName === 'dsh') this._loadDSHConfig();
+      if (tabName === 'dsh') { this._loadDSHConfig(); this._loadDshRuntimeInfo(); }
       if (tabName === 'expert') this._loadExpertSettings();
       if (tabName === 'memory') this.loadMemories();
       if (tabName === 'profile') this.loadProfileEditor();
@@ -1466,6 +1748,71 @@ const App = {
       if (tabName === 'voice') this._loadVoiceSettings();
       if (tabName === 'vector') this._loadVectorPanel();
       if (tabName === 'clipboard') this._loadClipboardConfig();
+    }
+
+    // 「关于」内含集成信息：每次进入都刷新网关地址 / 健康状态
+    if (tabName === 'about') this._populateAboutIntegration();
+  },
+
+  /** 填充「关于 → 与智能体集成」：动态路径、MCP/CLI 代码、本地网关 URL 与健康探活 */
+  async _populateAboutIntegration() {
+    try {
+      const info = await window.electronAPI?.gateway?.info?.();
+      if (!info) return;
+
+      // 0) 版本号动态回填（避免硬编码与实际包版本漂移）
+      if (info.appVersion) {
+        const vEl = document.getElementById('aboutVersion');
+        if (vEl) vEl.textContent = 'v' + info.appVersion;
+      }
+
+      // 1) 代码片段中的动态路径替换（仅当占位符仍存在）
+      const fillCode = (id, map) => {
+        const pre = document.getElementById(id);
+        if (!pre) return;
+        let t = pre.textContent;
+        let changed = false;
+        for (const [k, v] of Object.entries(map)) {
+          if (t.includes(k)) { t = t.split(k).join(v); changed = true; }
+        }
+        if (changed) pre.textContent = t;
+      };
+      fillCode('igMcpConfig', {
+        __MEMORA_EXEC__: info.execPath,
+        __MEMORA_MCP_ENTRY__: info.mcpEntry,
+      });
+      fillCode('igAlias', {
+        __MEMORA_EXEC__: info.execPath,
+        __MEMORA_CLI_ENTRY__: info.cliEntry,
+      });
+
+      // 2) 网关地址卡片
+      const urlEl = document.getElementById('igGwUrl');
+      const subEl = document.getElementById('igGwSub');
+      const badge = document.getElementById('igGwBadge');
+      if (urlEl) urlEl.textContent = info.url;
+      if (badge) badge.textContent = '●';
+
+      // 3) 健康探活（带 token 的 /health 免鉴权，但仅探测在线状态）
+      let online = false;
+      try {
+        const ctrl = new AbortController();
+        const tm2 = setTimeout(() => ctrl.abort(), 1500);
+        const r = await fetch(info.url + '/health', { signal: ctrl.signal });
+        clearTimeout(tm2);
+        online = r.ok;
+      } catch (e) { online = false; }
+
+      if (badge) {
+        badge.style.color = online ? '#34c759' : '#ff3b30';
+        badge.title = online ? '在线' : '未运行';
+      }
+      if (subEl) {
+        subEl.textContent = (online ? '网关在线 · ' : '网关未运行 · ') +
+          'Token 鉴权 · MCP / CLI 经此接入';
+      }
+    } catch (e) {
+      console.error('[About] populate integration failed:', e);
     }
   },
 
@@ -1582,6 +1929,98 @@ const App = {
       // 回车搜索
       document.getElementById('vectorSearchInput')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') document.getElementById('vectorSearchBtn')?.click();
+      });
+    }
+
+    // 加载录音摘要总结配置（向量库菜单下方）
+    this._loadRecSummaryConfig();
+  },
+
+  // 录音摘要总结配置
+  async _loadRecSummaryConfig() {
+    const listEl = document.getElementById('rsTemplateList');
+    if (!listEl || !window.electronAPI?.recsummaryGetConfig) return;
+    let config;
+    try {
+      config = await window.electronAPI.recsummaryGetConfig();
+    } catch (e) { return; }
+    this._rsConfig = config;
+    document.getElementById('rsEnabled').checked = config.enabled !== false;
+
+    listEl.innerHTML = (config.templates || []).map(t => `
+      <div class="rs-tpl" data-id="${t.id}">
+        <div class="rs-tpl-head">
+          <label class="rs-tpl-name">
+            <input type="checkbox" class="rs-tpl-en" ${t.enabled !== false ? 'checked' : ''} />
+            <span>${this.escapeHtml(t.name)}</span>
+            <code class="rs-tpl-id">${this.escapeHtml(t.id)}</code>
+          </label>
+          <button class="rs-tpl-toggle" type="button" title="展开/收起">▾</button>
+        </div>
+        <div class="rs-tpl-body hidden">
+          <textarea class="settings-input rs-tpl-prompt" rows="3">${this.escapeHtml(t.systemPrompt)}</textarea>
+        </div>
+      </div>
+    `).join('');
+
+    if (!listEl._rsBound) {
+      listEl._rsBound = true;
+      listEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('.rs-tpl-toggle');
+        if (!btn) return;
+        const card = btn.closest('.rs-tpl');
+        card.querySelector('.rs-tpl-body').classList.toggle('hidden');
+        btn.classList.toggle('open');
+      });
+
+      document.getElementById('rsEnabled')?.addEventListener('change', () => {
+        listEl.style.opacity = document.getElementById('rsEnabled').checked ? '1' : '0.5';
+      });
+
+      document.getElementById('rsSaveBtn')?.addEventListener('click', async () => {
+        const statusEl = document.getElementById('rsSaveStatus');
+        const payload = {
+          enabled: document.getElementById('rsEnabled').checked,
+          templates: [...listEl.querySelectorAll('.rs-tpl')].map(card => ({
+            id: card.dataset.id,
+            enabled: card.querySelector('.rs-tpl-en').checked,
+            systemPrompt: card.querySelector('.rs-tpl-prompt').value
+          }))
+        };
+        statusEl.textContent = '保存中...';
+        statusEl.style.color = 'var(--text-tertiary)';
+        try {
+          const res = await window.electronAPI.recsummarySetConfig(payload);
+          if (res?.success) {
+            this._rsConfig = res.config;
+            statusEl.textContent = '✅ 已保存';
+            statusEl.style.color = 'var(--success)';
+          } else {
+            statusEl.textContent = '❌ ' + (res?.error || '保存失败');
+            statusEl.style.color = 'var(--danger)';
+          }
+        } catch (err) {
+          statusEl.textContent = '❌ ' + err.message;
+          statusEl.style.color = 'var(--danger)';
+        }
+        setTimeout(() => { statusEl.textContent = ''; }, 2500);
+      });
+
+      document.getElementById('rsResetBtn')?.addEventListener('click', async () => {
+        if (!confirm('恢复所有模板的默认 System Prompt？当前编辑将被清除。')) return;
+        // 取回默认值：先清空远端存储不易，直接用内置默认模板渲染
+        const defaults = (this._rsDefaultTemplates
+          || (this._rsDefaultTemplates = [
+            ['meeting', '会议纪要', '适用于多人会议、评审会、例会等。重点提炼：会议背景与议题、讨论要点、关键结论、行动项（含负责人与截止时间）、遗留问题与下次会议安排。'],
+            ['project', '项目进度讨论', '适用于项目进展同步、里程碑对齐、风险评审等。重点提炼：当前进度与完成情况、里程碑状态、风险与阻塞点、资源依赖、下一步计划与责任人、需升级协调的事项。'],
+            ['business', '商务洽谈', '适用于客户拜访、商务谈判、合作洽谈等。重点提炼：客户/对方核心诉求、我方主张、报价与关键商务条款、双方共识、分歧与顾虑、承诺事项、下一步跟进动作。'],
+            ['solution', '方案介绍', '适用于产品/技术方案讲解、投标述标、培训分享等。重点提炼：方案目标与适用场景、核心能力或架构、关键功能与亮点、实施路径/交付范围、差异化优势、客户关注的问题与解答。'],
+            ['general', '通用记录', '适用于无法归入以上类型的一般录音。客观提炼：主题、核心观点、关键事实、待办事项、结论与后续动作。']
+          ]));
+        listEl.querySelectorAll('.rs-tpl').forEach(card => {
+          const d = defaults.find(x => x[0] === card.dataset.id);
+          if (d) card.querySelector('.rs-tpl-prompt').value = d[2];
+        });
       });
     }
   },
@@ -1742,7 +2181,15 @@ const App = {
     if (!window.electronAPI?.dshGetConfig) return;
     window.electronAPI.dshGetConfig().then(config => {
       document.getElementById('dshModel').value = config.model || '';
-      document.getElementById('dshProvider').value = config.provider || 'deepseek-official';
+      document.getElementById('dshProvider').value = config.provider || 'volcano-ark';
+      document.getElementById('dshSearchHarness').checked = config.searchHarness !== false;
+      const autoUpEl = document.getElementById('dshAutoUpgrade');
+      if (autoUpEl) autoUpEl.checked = config.autoUpgrade !== false;
+      const usageEl = document.getElementById('dshSearchUsage');
+      if (usageEl && config.searchUsage) {
+        const { used, limit, month } = config.searchUsage;
+        usageEl.textContent = `本月（${month}）已用 ${used}/${limit} 次，超出将按量付费（按本应用调用计数，主账号其它渠道消耗请至控制台查看）。`;
+      }
       document.getElementById('dshDefaultWorkdir').value = config.defaultWorkdir || '';
       document.getElementById('dshApiKey').value = ''; // 不回显 key
 
@@ -1766,6 +2213,7 @@ const App = {
       apiKey: document.getElementById('dshApiKey')?.value.trim() || undefined,
       provider: document.getElementById('dshProvider')?.value || undefined,
       model: document.getElementById('dshModel')?.value.trim() || undefined,
+      searchHarness: document.getElementById('dshSearchHarness')?.checked ?? undefined,
     });
 
     btnEl.disabled = true;
@@ -2614,7 +3062,7 @@ const App = {
 
         // 系统通知
         if (window.electronAPI?.showNotification) {
-          window.electronAPI.showNotification('忆境 Memora', `欢迎回来，${result.user?.name || result.user?.username || ''}！`);
+          window.electronAPI.showNotification('Memora Vault', `欢迎回来，${result.user?.name || result.user?.username || ''}！`);
         }
 
         // 刷新 API 和 ADP 配置显示
@@ -3348,7 +3796,72 @@ const App = {
   },
 
   hideLoginModal() {
+    // 登录为可选项：弹窗始终可通过 ❌ / 遮罩关闭，未登录也能使用主界面
     document.getElementById('loginModal')?.classList.add('hidden');
+  },
+
+  /**
+   * 本地登录柔性提示判定：
+   * 功能开关开 + 当前无会话 → 弹出可关闭的登录提示（可直接 ❌ 掉，非强制）；
+   * 已登录 → 不提示。注册入口始终保留在弹窗内。
+   */
+  async _enforceLocalAuthGate() {
+    if (!window.electronAPI?.authGetState) return;
+    let state;
+    try {
+      state = await window.electronAPI.authGetState();
+    } catch (_) {
+      return;
+    }
+    const required = !!(state && state.localAuthEnabled && !state.isLoggedIn);
+    this._setLocalAuthGate(required, state);
+  },
+
+  /** 切换登录弹窗四个分区：org / localLogin / localRegister / localReset */
+  _setLoginSection(which) {
+    document.getElementById('orgLoginSection')?.classList.toggle('hidden', which !== 'org');
+    document.getElementById('localLoginSection')?.classList.toggle('hidden', which !== 'localLogin');
+    document.getElementById('localRegisterSection')?.classList.toggle('hidden', which !== 'localRegister');
+    document.getElementById('localResetSection')?.classList.toggle('hidden', which !== 'localReset');
+    document.querySelectorAll('#loginModeTabs .login-mode-btn').forEach(b => {
+      const localActive = (which === 'localLogin' || which === 'localRegister' || which === 'localReset') && b.dataset.mode === 'local';
+      b.classList.toggle('active', localActive || (which === 'org' && b.dataset.mode === 'org'));
+    });
+  },
+
+  _setLocalAuthGate(required, state) {
+    const modal = document.getElementById('loginModal');
+    if (!modal) return;
+    const wasActive = this._localGateActive;
+    this._localGateActive = !!required;
+
+    if (required) {
+      // 柔性提示：保留 ❌、模式切换、注册入口，不锁定主界面
+      modal.classList.remove('gate-mode');
+      document.getElementById('closeLoginBtn')?.classList.remove('hidden');
+      document.getElementById('loginModeTabs')?.classList.remove('hidden');
+      document.querySelector('#localLoginSection .login-register-link')?.classList.remove('hidden');
+      // 默认分区：无本地用户 → 直接展示本地注册；已有用户 → 本地登录
+      const hasUsers = !!(state && state.hasLocalUsers);
+      this._setLoginSection(hasUsers ? 'localLogin' : 'localRegister');
+      modal.classList.remove('hidden');
+      if (!wasActive) {
+        setTimeout(() => {
+          try {
+            const focusId = hasUsers ? 'localLoginUser' : 'localRegUser';
+            document.getElementById(focusId)?.focus();
+          } catch (_) {}
+        }, 60);
+      }
+    } else if (wasActive) {
+      // 登录成功/条件消失：恢复登录弹窗常规形态并关闭
+      modal.classList.remove('gate-mode');
+      document.getElementById('closeLoginBtn')?.classList.remove('hidden');
+      document.getElementById('loginModeTabs')?.classList.remove('hidden');
+      document.querySelector('#localLoginSection .login-register-link')?.classList.remove('hidden');
+      this._setLoginSection('org');
+      modal.classList.add('hidden');
+    }
   },
 
   showSettingsModal() {
@@ -3361,7 +3874,7 @@ const App = {
     // 只加载当前活跃标签页的数据（延迟加载其他标签）
     if (window.electronAPI) {
       const activeTab = document.querySelector('.settings-tab.active');
-      const tabName = activeTab?.dataset.tab || 'llm';
+      const tabName = activeTab?.dataset.tab || 'dsh';
       this.switchSettingsTab(tabName);
     }
   },
@@ -3477,22 +3990,55 @@ const App = {
     }
   },
 
+  /**
+   * 桌面宠物「小忆」桥接：
+   * - pet:open {action} 三按钮/双击动作直达（dsh / new-note / voice-note），复用现有完整链路；
+   * - 启动时上报一次番茄钟运行态，应用重启后宠物仍能恢复「专注」表情。
+   */
+  _setupPetBridge() {
+    if (!window.electronAPI?.petOnOpen) return;
+    try {
+      window.electronAPI.petPomodoroState?.({ isRunning: !!window.Pomodoro?.state?.isRunning });
+    } catch (_) {}
+    window.electronAPI.petOnOpen(async ({ action } = {}) => {
+      try {
+        if (action === 'dsh') {
+          // v3.6：统一进入原生 dsh Web 工作台（旧模式切换已下线）
+          this.showAIAssistantView();
+        } else if (action === 'new-note') {
+          document.querySelector('.view-tab[data-view="notebook"]')?.click();
+          await this.addNote();
+        } else if (action === 'voice-note') {
+          document.querySelector('.view-tab[data-view="notebook"]')?.click();
+          await this._startVoiceInput();
+        }
+      } catch (e) {
+        console.error('[Pet] pet:open route error:', e);
+      }
+    });
+  },
+
   showAIAssistantView() {
     // 隐藏所有主视图（与 calendar.js hideOtherViews 保持一致）
-    const allViews = ['calendarView', 'notebookView', 'knowledgeView', 'documentsView', 'insightView'];
+    const allViews = ['calendarView', 'notebookView', 'knowledgeView', 'documentsView', 'insightView', 'vaultView'];
     allViews.forEach(id => {
       document.getElementById(id)?.classList.add('hidden');
     });
-    
+    document.getElementById('akAudio')?.pause();
+    document.getElementById('audioKnowledgeView')?.classList.add('hidden');
+    // 先关闭新建页，避免其残留在 AI 助手视图下层
+    document.getElementById('taskComposeView')?.classList.add('hidden');
+    // 同步关闭笔记编辑器
+    document.getElementById('noteEditorView')?.classList.add('hidden');
     // 更新 view-tab active 状态
     document.querySelectorAll('.view-tab').forEach(t => t.classList.remove('active'));
-    
-    // 显示AI助手视图
+
+    // 显示AI助手视图（原生 dsh Web 工作台）
     const aiView = document.getElementById('aiAssistantView');
     if (aiView) {
       aiView.classList.remove('hidden');
     }
-    
+
     // 隐藏日期导航栏（非日历视图时不需要）
     const dateNav = document.querySelector('.date-navigator');
     if (dateNav) dateNav.style.display = 'none';
@@ -3500,63 +4046,491 @@ const App = {
     // 侧边栏：AI 助手页默认收起
     this._setCurrentViewName('ai');
 
-    // 更新 AI 模式切换按钮可见性
-    this._updateAIModeToggle();
-
-    // 恢复 CC 模式 UI（工作目录栏 + skill 下拉 + 连接器下拉）
-    // 切到其他标签再切回来时，ccWorkdirBar 可能未被正确恢复
-    this._updateCCWorkdirBar();
-
-    // 确保供应商选择器已初始化（首次进入 AI 助手页面时自动加载）
-    const providerSelect = document.getElementById('ccProviderSelect');
-    if (providerSelect && providerSelect.options.length <= 1) {
-      this._initProviderSelector();
-    }
-
-    if (this._aiAssistantMode === 'cc') {
-      this._refreshCCConnectorSelect();
-    }
-
-    // 功能卡片点击切换快捷问题
-    this._initFeatureCards();
-
-    // v2.6: 专家系统渲染卡片
-    if (window.ExpertSystem?._initialized) {
-      window.ExpertSystem.renderCards();
-    }
-
-    // 🔧 修复：切回 AI 页面时，重放暂存的群聊事件
-    if (this._pendingGroupChatEvents?.length > 0) {
-      setTimeout(() => this._replayPendingGroupChatEvents(), 100);
-    }
-
-    // 同步：拉取云端最新会话列表
-    this._syncPullConversations();
-    
-    // 延迟聚焦输入框，确保视图渲染完成
-    setTimeout(() => {
-      document.getElementById('aiChatInput')?.focus();
-    }, 100);
+    // v3.6：启动（或复用）dsh web 服务并加载 webview；幂等，重复进入不重载
+    this._ensureDshWorkbench();
   },
 
-  /** 初始化全局 AI 模式（启动时调用，从主进程恢复） */
-  _initGlobalAIMode() {
-    const toggle = document.getElementById('aiModeToggle');
-    if (!toggle) return;
+  // ===================== 原生 dsh Web 工作台（v3.6 替代旧聊天 UI） =====================
 
-    if (window.electronAPI?.getGlobalAIMode) {
-      window.electronAPI.getGlobalAIMode().then(result => {
-        this._aiAssistantMode = result.mode || 'cc';
-        toggle.querySelectorAll('.ai-mode-btn').forEach(btn => {
-          btn.classList.toggle('active', btn.dataset.mode === this._aiAssistantMode);
-        });
-        // 恢复模式后同步显示 CC 工作目录栏
-        this._updateCCWorkdirBar();
+  /** 一次性绑定：webview 事件、遮罩按钮、服务状态订阅、主题桥、升级进度、运行时区 */
+  _setupDshWorkbench() {
+    if (this._dshWorkbenchSetup) return;
+    this._dshWorkbenchSetup = true;
+
+    // 工作台状态
+    this._dshGuestReady = false;      // webview guest 是否已完成过一次加载
+    this._dshLoadedUrl = null;        // 当前已加载（或加载中）的 URL
+    this._dshHasKey = false;          // 最近一次 start 返回的 Key 配置状态
+    this._dshNoKeySkipped = false;    // 用户是否已跳过未配 Key 引导
+    this._dshStarting = null;         // 进行中的 start Promise（幂等锁）
+    this._dshViewEverOpened = false;  // 用户是否打开过工作台（屏蔽后台升级引发的自动重载）
+    this._dshBrandCssKey = null;      // insertCSS 返回的 key，切换主题时先移除
+
+    const api = window.electronAPI;
+
+    // 首帧主题：把当前明暗立即同步给主进程（写入 dsh settings.yaml 的受管标记块）
+    try { api?.dshWeb?.syncTheme?.(!!window.ThemeEngine?.isDark?.()); } catch (_) {}
+
+    // Memora 主题切换 → dsh web 实时跟随（明暗 + 品牌主色映射）
+    if (window.ThemeEngine?.setOnThemeChange) {
+      window.ThemeEngine.setOnThemeChange(() => {
+        try { this._pushDshTheme(); } catch (e) { console.warn('[DSH-Web] theme follow failed:', e); }
       });
-    } else {
-      this._aiAssistantMode = 'cc';
-      this._updateCCWorkdirBar();
     }
+
+    const wv = document.getElementById('dshWebview');
+    if (wv) {
+      // guest 垫片：dsh 前端用到 Chromium 122+ 的全局 Iterator 等新 API，
+      // Electron 28（Chromium 120）缺失，需在 guest 任何页面脚本前注入。
+      // 必须在首次导航（src 赋值）前设置 preload 属性。
+      try {
+        if (!wv.getAttribute('preload')) {
+          wv.setAttribute('preload', new URL('dsh-guest-polyfill.js', location.href).href);
+        }
+      } catch (e) {
+        console.warn('[DSH-Web] set guest preload failed:', e);
+      }
+      wv.addEventListener('preload-error', (e) => {
+        console.warn('[DSH-Web] guest preload error:', e?.error || e?.message || e);
+      });
+      wv.addEventListener('dom-ready', () => {
+        this._dshGuestReady = true;
+        // 首次加载且未配置 Key：显示引导遮罩（可跳过，dsh 内部也能自行配置）
+        this._setDshOverlay((this._dshHasKey || this._dshNoKeySkipped) ? null : 'nokey');
+        this._pushDshTheme();
+        // Chromium 120 不支持 CSS 锚点：注入菜单定位垫片（幂等，每次导航重新安装）
+        try { window.DshMenuAnchorShim?.install(wv); } catch (e) { console.warn('[DSH-Web] menu anchor shim failed:', e); }
+      });
+      const onGone = () => {
+        this._dshGuestReady = false;
+        this._setDshOverlay('error', window.i18n?.t?.('dsh.web.crashed') || '工作台页面崩溃，请重试');
+      };
+      // Electron 不同版本事件名：crashed（旧）/ render-process-gone（新），均防御性监听
+      wv.addEventListener('crashed', onGone);
+      wv.addEventListener('render-process-gone', onGone);
+    }
+
+    // 遮罩按钮
+    document.getElementById('dshWebRetryBtn')?.addEventListener('click', () => this._ensureDshWorkbench({ force: true }));
+    const openDshSettings = () => {
+      this._setDshOverlay(null);
+      this.showSettingsModal();
+      this.switchSettingsTab('dsh');
+    };
+    document.getElementById('dshWebOpenSettingsBtn')?.addEventListener('click', openDshSettings);
+    document.getElementById('dshWebNoKeySettingsBtn')?.addEventListener('click', openDshSettings);
+    document.getElementById('dshWebNoKeySkipBtn')?.addEventListener('click', () => {
+      this._dshNoKeySkipped = true;
+      this._setDshOverlay(null);
+    });
+
+    // 服务状态：崩溃自动重启会产生新端口/token → 自动重新加载 webview（仅工作台可见时）
+    api?.dshWeb?.onStatus?.((s) => {
+      try {
+        if (!s) return;
+        const viewVisible = !document.getElementById('aiAssistantView')?.classList.contains('hidden');
+        if (s.state === 'running' && s.url && this._dshViewEverOpened && viewVisible) {
+          if (this._dshLoadedUrl && s.url !== this._dshLoadedUrl) {
+            this._dshNavigate(s.url);
+            this.showToast?.(window.i18n?.t?.('dsh.web.reconnected') || 'dsh 服务已重启，正在重新加载…', 'success');
+          }
+        } else if (s.state === 'error') {
+          if (s.willRestart) {
+            this.showToast?.(s.error || (window.i18n?.t?.('dsh.web.willRestart') || 'dsh 异常，将自动重启…'), 'warning');
+          } else if (!this._dshGuestReady && viewVisible) {
+            this._setDshOverlay('error', s.error || (window.i18n?.t?.('dsh.web.startFailed') || 'AI 工作台启动失败'));
+          }
+        }
+      } catch (e) {
+        console.warn('[DSH-Web] status handler error:', e);
+      }
+    });
+
+    // 设置面板：运行时版本区
+    this._bindDshRuntimeBox();
+
+    // 升级进度（行级）
+    api?.onDshUpgradeProgress?.((p) => {
+      try { this._onDshUpgradeProgress(p); } catch (e) { console.warn('[DSH-UPGRADE] progress error:', e); }
+    });
+  },
+
+  /** 切换遮罩：'loading' | 'error' | 'nokey' | null（null 时露出 webview） */
+  _setDshOverlay(kind, errorMsg) {
+    const map = {
+      loading: document.getElementById('dshWebLoading'),
+      error: document.getElementById('dshWebError'),
+      nokey: document.getElementById('dshWebNoKey'),
+    };
+    Object.entries(map).forEach(([k, el]) => {
+      if (el) el.classList.toggle('hidden', k !== kind);
+    });
+    if (kind === 'error' && errorMsg) {
+      const msgEl = document.getElementById('dshWebErrorMsg');
+      if (msgEl) msgEl.textContent = errorMsg;
+    }
+  },
+
+  /**
+   * 导航 webview：必须用 src 赋值。
+   * <webview> 的 loadURL/executeJavaScript 等方法要求 guest 已 attach 且首帧 dom-ready，
+   * 冷启动时直接调 loadURL 会抛 “WebView must be attached …”；src 属性赋值无此限制。
+   */
+  _dshNavigate(url) {
+    const wv = document.getElementById('dshWebview');
+    if (!wv || !url) return;
+    this._dshLoadedUrl = url;
+    this._dshGuestReady = false;
+    this._dshBrandCssKey = null;
+    try {
+      if (wv.src !== url) wv.src = url;
+      this._setDshOverlay('loading');
+    } catch (e) {
+      this._setDshOverlay('error', e?.message || String(e));
+    }
+  },
+
+  /** 启动（或复用）dsh web 服务并加载 webview；force=true 时强制重启服务 */
+  async _ensureDshWorkbench(opts = {}) {
+    const api = window.electronAPI?.dshWeb;
+    if (!api) {
+      this._setDshOverlay('error', 'dsh web API unavailable');
+      return;
+    }
+    this._dshViewEverOpened = true;
+    if (this._dshStarting && !opts.force) return this._dshStarting;
+    if (!this._dshGuestReady) this._setDshOverlay('loading');
+
+    const task = (async () => {
+      try {
+        const res = opts.force ? await api.restart() : await api.start();
+        if (!res || !res.ok) {
+          this._setDshOverlay('error', res?.error || (window.i18n?.t?.('dsh.web.startFailed') || 'AI 工作台启动失败'));
+          return;
+        }
+        this._dshHasKey = !!res.hasKey;
+        if (res.nodeWarning) this.showToast?.(res.nodeWarning, 'warning');
+
+        if (this._dshLoadedUrl !== res.url) {
+          this._dshNavigate(res.url);
+        } else if (this._dshGuestReady) {
+          // 已加载且 URL 未变：仅按 Key 状态决定引导遮罩
+          this._setDshOverlay((this._dshHasKey || this._dshNoKeySkipped) ? null : 'nokey');
+        }
+      } catch (e) {
+        this._setDshOverlay('error', e?.message || String(e));
+      } finally {
+        this._dshStarting = null;
+      }
+    })();
+    this._dshStarting = task;
+    return task;
+  },
+
+  /**
+   * 主题桥：①明暗持久化（首帧正确，不闪白）；②运行中页面实时切换 body 属性；
+   * ③品牌主色通过 insertCSS 映射到 dsh deepseek 色阶（灰阶中性色不动）。
+   */
+  async _pushDshTheme() {
+    const TE = window.ThemeEngine;
+    if (!TE) return;
+    const dark = !!TE.isDark();
+
+    // 1) 同步主进程受管块（下次启动/重启首帧即为正确主题）
+    try { await window.electronAPI?.dshWeb?.syncTheme?.(dark); } catch (_) {}
+
+    // 2) webview 未就绪时无需实时推送（dom-ready 后会补推）
+    const wv = document.getElementById('dshWebview');
+    if (!wv || !this._dshGuestReady) return;
+
+    // 3) 运行中页面实时切换（与 dsh 引导脚本写相同的 DOM 字段，ThemePresenter 语义一致）
+    const js = `(function(){var d=${dark ? 'true' : 'false'};`
+      + `try{document.body.toggleAttribute('data-ds-dark-theme',d);`
+      + `document.documentElement.style.colorScheme=d?'dark':'light';}catch(e){}})();true`;
+    try { await wv.executeJavaScript(js, true); } catch (_) {}
+
+    // 4) 品牌主色映射：dsh 所有品牌别名级联自 static-deepseek 色阶
+    const vars = getComputedStyle(document.documentElement);
+    const primary = (vars.getPropertyValue('--primary-color') || '').trim();
+    const hover = (vars.getPropertyValue('--primary-hover') || '').trim() || primary;
+    if (!primary) return;
+    const css = `body{`
+      + `--dsw-static-deepseek-600:${hover} !important;`
+      + `--dsw-static-deepseek-500:${primary} !important;`
+      + `--dsw-static-deepseek-450:${hover} !important;`
+      + `--dsw-static-deepseek-400:${hover} !important;`
+      + `--dsw-static-deepseek-50:color-mix(in srgb, ${primary} 7%, #ffffff) !important;`
+      + `--dsw-static-deepseek-100:color-mix(in srgb, ${primary} 11%, #ffffff) !important;`
+      + `--dsw-static-deepseek-200:color-mix(in srgb, ${primary} 18%, #ffffff) !important;`
+      + `}`;
+    const oldKey = this._dshBrandCssKey;
+    this._dshBrandCssKey = null;
+    try {
+      const key = await wv.insertCSS(css);
+      this._dshBrandCssKey = key;
+      if (oldKey) { try { await wv.removeInsertedCSS(oldKey); } catch (_) {} }
+    } catch (e) {
+      console.warn('[DSH-Web] insertCSS failed:', e);
+    }
+  },
+
+  // ---------------- dsh 运行时版本 / 一键升级（设置面板） ----------------
+
+  _dshT(key, fallback) {
+    return window.i18n?.t?.(key) || fallback;
+  },
+
+  /** 绑定运行时区按钮（只绑一次；数据由 _loadDshRuntimeInfo 刷新） */
+  _bindDshRuntimeBox() {
+    if (this._dshRuntimeBound) return;
+    this._dshRuntimeBound = true;
+    document.getElementById('dshCheckUpdateBtn')?.addEventListener('click', () => this._dshCheckUpdate());
+    document.getElementById('dshUpgradeBtn')?.addEventListener('click', () => this._dshRunUpgrade());
+    document.getElementById('dshRestoreBuiltinBtn')?.addEventListener('click', () => this._dshRunRestore());
+    document.getElementById('dshRegistrySelect')?.addEventListener('change', async (e) => {
+      const r = await window.electronAPI?.dshSetRegistry?.(e.target.value);
+      if (r?.ok) {
+        const latestEl = document.getElementById('dshLatestVersion');
+        if (latestEl) latestEl.textContent = '';
+        this.showToast?.(this._dshT('dsh.runtime.registrySaved', '升级源已切换'), 'success');
+      } else {
+        this.showToast?.(this._dshT('dsh.runtime.checkFailed', '操作失败') + ': ' + (r?.error || ''), 'error');
+      }
+    });
+    // 自动升级开关：即时保存（默认开启，也会随设置保存按钮一并写入）
+    document.getElementById('dshAutoUpgrade')?.addEventListener('change', async (e) => {
+      try {
+        const r = await window.electronAPI?.dshSetConfig?.({ autoUpgrade: !!e.target.checked });
+        if (r?.success) {
+          this.showToast?.(this._dshT('dsh.runtime.autoUpgradeSaved', '自动升级设置已保存'), 'success');
+        }
+      } catch (_) {}
+    });
+  },
+
+  /** 拉取版本信息填充运行时区（每次进入 dsh 设置标签时刷新） */
+  async _loadDshRuntimeInfo() {
+    try {
+      const info = await window.electronAPI?.dshVersionInfo?.();
+      if (!info) return;
+      const setText = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = v;
+      };
+      setText('dshBuiltinVersion', info.builtinVersion || '—');
+      setText('dshActiveVersion', info.activeVersion || info.builtinVersion || '—');
+      setText('dshLatestVersion', info.latest || '');
+      setText('dshPreviousVersion', info.previousVersion || '—');
+      const prevRow = document.getElementById('dshPreviousVersionRow');
+      if (prevRow) prevRow.style.display = info.previousVersion ? '' : 'none';
+      const badge = document.getElementById('dshActiveSource');
+      if (badge) {
+        const isOverlay = info.activeSource === 'overlay';
+        badge.textContent = isOverlay
+          ? this._dshT('dsh.runtime.sourceOverlay', '升级版')
+          : this._dshT('dsh.runtime.sourceBuiltin', '内置版');
+        badge.className = 'dsh-runtime-badge ' + (isOverlay ? 'overlay' : 'builtin');
+      }
+      const sel = document.getElementById('dshRegistrySelect');
+      if (sel && info.registry) sel.value = info.registry;
+      this._dshRenderRestoreControl(info);
+    } catch (e) {
+      console.warn('[DSH-UPGRADE] load version info failed:', e);
+    }
+  },
+
+  /**
+   * 按版本状态渲染「还原」按钮语义：
+   * 有 .old 上一版本 → 还原最近版本(版本号)；仅升级版无上一版 → 恢复内置版本；内置版且无上一版 → 禁用。
+   * （进入 dsh 设置标签时随 _loadDshRuntimeInfo 刷新；语言切换后下次进入即更新）
+   */
+  _dshRenderRestoreControl(info) {
+    const btn = document.getElementById('dshRestoreBuiltinBtn');
+    if (!btn) return;
+    const isOverlay = info.activeSource === 'overlay';
+    if (info.previousVersion) {
+      btn.textContent = `${this._dshT('dsh.runtime.restorePrevious', '还原最近版本')} (${info.previousVersion})`;
+      btn.disabled = false;
+      btn.title = '';
+    } else if (isOverlay) {
+      btn.textContent = this._dshT('dsh.runtime.restoreBuiltin', '恢复内置版本');
+      btn.disabled = false;
+      btn.title = '';
+    } else {
+      btn.textContent = this._dshT('dsh.runtime.restoreBuiltin', '恢复内置版本');
+      btn.disabled = true;
+      btn.title = this._dshT('dsh.runtime.noUpgrade', '当前为内置版本，无需还原');
+    }
+  },
+
+  async _dshCheckUpdate() {
+    const btn = document.getElementById('dshCheckUpdateBtn');
+    const originalText = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = this._dshT('dsh.runtime.checking', '检查中…'); }
+    try {
+      const res = await window.electronAPI?.dshCheckUpdate?.({});
+      if (res?.ok) {
+        const latestEl = document.getElementById('dshLatestVersion');
+        if (latestEl) latestEl.textContent = res.version;
+        const info = await window.electronAPI?.dshVersionInfo?.();
+        if (info?.activeVersion && info.activeVersion === res.version) {
+          this.showToast?.(this._dshT('dsh.runtime.upToDate', '当前已是最新版本'), 'success');
+        } else {
+          this.showToast?.(this._dshT('dsh.runtime.updateAvailable', '发现新版本：') + res.version, 'success');
+        }
+      } else {
+        this.showToast?.(this._dshT('dsh.runtime.checkFailed', '检查更新失败') + ': ' + (res?.error || ''), 'error');
+      }
+    } catch (e) {
+      this.showToast?.(this._dshT('dsh.runtime.checkFailed', '检查更新失败') + ': ' + (e?.message || e), 'error');
+    } finally {
+      if (btn) { btn.disabled = false; if (originalText) btn.textContent = originalText; }
+    }
+  },
+
+  _setUpgradeBuszy(busy) {
+    for (const id of ['dshUpgradeBtn', 'dshRestoreBuiltinBtn', 'dshCheckUpdateBtn']) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = busy;
+    }
+  },
+
+  /** busy 时二次确认；返回最终结果 */
+  async _dshCallWithBusyConfirm(caller, opts) {
+    let res = await caller(opts);
+    if (res?.busy) {
+      const ok = window.confirm(this._dshT('dsh.runtime.busyConfirm', '该操作会重启 dsh 工作台并中断当前会话，确认继续？'));
+      if (!ok) return { cancelled: true };
+      res = await caller({ ...opts, force: true });
+    }
+    return res;
+  },
+
+  async _dshRunUpgrade() {
+    const prog = document.getElementById('dshUpgradeProgress');
+    const fill = document.getElementById('dshUpgradeBarFill');
+    const log = document.getElementById('dshUpgradeLog');
+    prog?.classList.remove('hidden');
+    fill?.classList.remove('error', 'done');
+    fill?.classList.add('indeterminate');
+    if (log) log.textContent = this._dshT('dsh.runtime.phase.starting', '准备升级…');
+    this._setUpgradeBuszy(true);
+    let res = null;
+    try {
+      const registry = document.getElementById('dshRegistrySelect')?.value;
+      res = await this._dshCallWithBusyConfirm(
+        (o) => window.electronAPI.dshUpgrade(o),
+        { registry }
+      );
+      if (res.cancelled) {
+        prog?.classList.add('hidden');
+        return;
+      }
+      if (res?.ok) {
+        this.showToast?.(this._dshT('dsh.runtime.upgradeDone', '升级完成') + (res.version ? `：${res.version}` : ''), 'success');
+      } else {
+        this.showToast?.(this._dshT('dsh.runtime.upgradeFailed', '升级失败') + ': ' + (res?.error || ''), 'error');
+      }
+    } catch (e) {
+      this.showToast?.(this._dshT('dsh.runtime.upgradeFailed', '升级失败') + ': ' + (e?.message || e), 'error');
+    } finally {
+      this._setUpgradeBuszy(false);
+      fill?.classList.remove('indeterminate');
+      this._loadDshRuntimeInfo();
+      setTimeout(() => prog?.classList.add('hidden'), res?.ok ? 4000 : 10000);
+    }
+  },
+
+  async _dshRunRestore() {
+    const prog = document.getElementById('dshUpgradeProgress');
+    const fill = document.getElementById('dshUpgradeBarFill');
+    const log = document.getElementById('dshUpgradeLog');
+    prog?.classList.remove('hidden');
+    fill?.classList.remove('error', 'done', 'indeterminate');
+    fill?.classList.add('indeterminate');
+    if (log) log.textContent = this._dshT('dsh.runtime.phase.restoring', '正在还原…');
+    this._setUpgradeBuszy(true);
+    let res = null;
+    try {
+      res = await this._dshCallWithBusyConfirm((o) => window.electronAPI.dshRestoreBuiltin(o), {});
+      if (res.cancelled) {
+        prog?.classList.add('hidden');
+        return;
+      }
+      if (res?.ok) {
+        // 服务已用还原后的版本重启：工作台可见时直接导航新 URL；不可见则重置，
+        // 下次进入 _ensureDshWorkbench 会 start 后导航（不依赖 onStatus 时序）
+        const viewVisible = !document.getElementById('aiAssistantView')?.classList.contains('hidden');
+        if (res.url && viewVisible) this._dshNavigate(res.url);
+        else if (res.url) this._dshLoadedUrl = null;
+        if (res.already) {
+          this.showToast?.(this._dshT('dsh.runtime.builtinAlready', '当前已是内置版本，无需还原'), 'success');
+        } else if (res.mode === 'previous') {
+          this.showToast?.(this._dshT('dsh.runtime.restoredPrevious', '已还原到上一版本') + (res.version ? `：${res.version}` : ''), 'success');
+        } else {
+          this.showToast?.(this._dshT('dsh.runtime.restored', '已恢复内置版本'), 'success');
+        }
+      } else {
+        this.showToast?.(this._dshT('dsh.runtime.restoreFailed', '恢复失败') + ': ' + (res?.error || ''), 'error');
+      }
+    } catch (e) {
+      this.showToast?.(this._dshT('dsh.runtime.restoreFailed', '恢复失败') + ': ' + (e?.message || e), 'error');
+    } finally {
+      this._setUpgradeBuszy(false);
+      fill?.classList.remove('indeterminate');
+      this._loadDshRuntimeInfo();
+      setTimeout(() => prog?.classList.add('hidden'), res?.ok ? 3000 : 8000);
+    }
+  },
+
+  /** 升级行级进度：驱动进度条与日志；done/error 时收尾 */
+  _onDshUpgradeProgress(p) {
+    if (!p || !p.phase) return;
+    const prog = document.getElementById('dshUpgradeProgress');
+    const fill = document.getElementById('dshUpgradeBarFill');
+    const log = document.getElementById('dshUpgradeLog');
+    prog?.classList.remove('hidden');
+
+    const phaseLabel = {
+      stopping: this._dshT('dsh.runtime.phase.stopping', '正在停止 dsh 服务…'),
+      installing: this._dshT('dsh.runtime.phase.installing', '正在下载安装新版本…'),
+      activating: this._dshT('dsh.runtime.phase.activating', '正在启用新版本…'),
+      restarting: this._dshT('dsh.runtime.phase.restarting', '正在重启 dsh 工作台…'),
+    }[p.phase];
+
+    // installing 阶段展示 npm 原始行（技术性输出），其余阶段用本地化阶段文案
+    if (log && (p.phase === 'installing' ? p.message : (phaseLabel || p.message))) {
+      log.textContent = p.phase === 'installing' ? (p.message || phaseLabel) : (phaseLabel || p.message);
+    }
+
+    fill?.classList.remove('indeterminate', 'error', 'done');
+    if (['stopping', 'installing', 'activating', 'restarting'].includes(p.phase)) {
+      fill?.classList.add('indeterminate');
+    } else if (p.phase === 'done') {
+      fill?.classList.add('done');
+      if (log) log.textContent = this._dshT('dsh.runtime.upgradeDone', '升级完成') + (p.version ? `：${p.version}` : '');
+      // 新版本服务已在主进程重启：工作台可见则直接导航新 URL；不可见则重置，
+      // 下次进入 _ensureDshWorkbench 时重新 start 并导航（不依赖 onStatus 时序）
+      const viewVisible = !document.getElementById('aiAssistantView')?.classList.contains('hidden');
+      if (p.url && viewVisible) this._dshNavigate(p.url);
+      else if (p.url) this._dshLoadedUrl = null;
+      this._loadDshRuntimeInfo();
+      // 无论由哪个入口触发（按钮 / 未来的自动升级），进度条都要自动收起
+      setTimeout(() => prog?.classList.add('hidden'), 4000);
+    } else if (p.phase === 'error' || p.phase === 'restart-failed') {
+      fill?.classList.add('error');
+      this.showToast?.(p.message || this._dshT('dsh.runtime.upgradeFailed', '升级失败'), 'error');
+      setTimeout(() => prog?.classList.add('hidden'), 10000);
+    }
+  },
+
+  /**
+   * 初始化全局 AI 模式（启动时调用，从主进程恢复）
+   * v3.6 起旧聊天 UI（agent/llm/cc/dsh 四模式）已被原生 dsh Web 工作台替代，
+   * #aiModeToggle 已隐藏，不再恢复旧会话上下文；函数保留为空壳以兼容 init 调用链。
+   */
+  _initGlobalAIMode() {
+    this._aiAssistantMode = 'dsh';
   },
 
   /** 更新 AI 助手模式切换按钮 */
@@ -3580,6 +4554,8 @@ const App = {
     }
     // CC 模式显示工作目录栏，其他模式隐藏
     this._updateCCWorkdirBar();
+    // 切换到该模式对应的会话（恢复该模式上次的对话，无历史则显示欢迎页）
+    await this._switchAIModeContext(mode);
     // 按模式重新渲染专家卡片（切换模式后只显示该模式适用的专家）
     if (window.ExpertSystem?._initialized) {
       // 清除当前选中的专家（不同模式专家不同）
@@ -3587,6 +4563,106 @@ const App = {
       window.ExpertSystem._activeGroupId = null;
       window.ExpertSystem.renderCards();
     }
+  },
+
+  /**
+   * 切换到指定 AI 模式对应的会话上下文：
+   * 恢复该模式上次活跃的会话；没有则显示欢迎页（不创建空会话，待真正发送时再建）。
+   */
+  async _switchAIModeContext(mode) {
+    mode = mode || 'cc';
+
+    // 若正在流式输出，先停止，避免跨模式串台
+    if (this._adpStreaming || this._ccStreaming || (this._activeParallelTasks && this._activeParallelTasks.size > 0)) {
+      this.stopADPGeneration();
+    }
+
+    // 先把当前 DOM 中的消息保存回原会话
+    const oldSessionId = this._activeSessionId;
+    if (oldSessionId) {
+      this._saveSessionMessagesForSession(oldSessionId);
+    }
+    if (this._saveSessionTimer) {
+      clearTimeout(this._saveSessionTimer);
+      this._saveSessionTimer = null;
+    }
+
+    // 找出目标模式下的会话
+    const modeSessions = this._chatSessions.filter(s => (s.mode || 'agent') === mode);
+    let target = null;
+    const savedId = localStorage.getItem('memora_active_session_' + mode);
+    if (savedId && modeSessions.find(s => s.id === savedId)) {
+      target = modeSessions.find(s => s.id === savedId);
+    } else if (modeSessions.length > 0) {
+      target = [...modeSessions].sort((a, b) =>
+        new Date(b.updatedAt || b.createdAt) - new Date(a.updatedAt || a.createdAt)
+      )[0];
+    }
+
+    if (target) {
+      // 目标就是当前会话：仅按模式刷新列表
+      if (target.id === oldSessionId) {
+        this._renderChatSessionListWithPin();
+        return;
+      }
+      this._activeSessionId = target.id;
+      target.updatedAt = new Date().toISOString();
+      localStorage.setItem('memora_active_session', target.id);
+      localStorage.setItem('memora_active_session_' + mode, target.id);
+      this._saveChatSessions();
+      this._updateCCWorkdirBar();
+      this._renderChatSessionListWithPin();
+
+      // 恢复消息（本地缺失且来自云端则走云端加载）
+      const hasLocalMessages = localStorage.getItem('memora_session_msg_' + target.id);
+      if (!hasLocalMessages && target._fromCloud) {
+        this._syncLoadCloudMessages(target.id);
+      } else {
+        this._restoreSessionMessages(target.id);
+      }
+
+      // 同步主进程会话 id，避免跨模式上下文串扰
+      if (target.conversationId) {
+        window.electronAPI?.setADPConversationId?.(target.conversationId);
+      } else {
+        window.electronAPI?.setADPConversationId?.(null);
+      }
+    } else {
+      // 该模式无历史会话：清空并显示欢迎页（不预建空会话）
+      this._activeSessionId = null;
+      localStorage.setItem('memora_active_session', '');
+      window.electronAPI?.setADPConversationId?.(null);
+      window.electronAPI?.newADPChat?.();
+      if (mode === 'cc') window.electronAPI?.ccNewSession?.();
+      this._updateCCWorkdirBar();
+      this._showEmptyChat();
+      this._renderChatSessionListWithPin();
+    }
+  },
+
+  /** 无活跃会话时显示欢迎页（保留功能卡片与快捷问题） */
+  _showEmptyChat() {
+    const chatMessages = document.getElementById('chatMessages');
+    if (!chatMessages) return;
+
+    const featureCards = chatMessages.querySelector('.feature-cards');
+    const quickQuestions = chatMessages.querySelector('.quick-questions');
+
+    chatMessages.innerHTML = '';
+    if (featureCards) chatMessages.appendChild(featureCards);
+    if (quickQuestions) chatMessages.appendChild(quickQuestions);
+
+    chatMessages.insertAdjacentHTML('beforeend', `
+      <div class="message assistant">
+        <div class="message-avatar">${this._assistantAvatarSvg}</div>
+        <div class="message-content">
+          <p>你好！我是你的AI助手。有什么我可以帮助你的吗？</p>
+          <span class="message-time assistant-time">${this._formatChatTime(new Date())}</span>
+        </div>
+      </div>
+    `);
+
+    this._initFeatureCards();
   },
 
   /** 设置当前对话的 CC 工作目录（null=用默认） */
@@ -5829,12 +6905,17 @@ const App = {
   _voiceTimer: null,
   _voiceStartTime: 0,
   _voicePreText: '', // 录音前编辑器已有的文本
+  _voicePreHTML: '', // 录音前编辑器已有的 HTML（保留富文本格式，绝不被语音刷掉）
+  _voiceChunks: null, // 本次录音累积的 webm 分片
+  _voiceAudioBuffer: null, // 录音结束后合并出的完整 webm（保存到记事项时落盘）
+  _voiceAudioDuration: 0,  // 本次录音时长（秒）
+  _voiceUtterances: [],    // 本次录音 ASR 逐句时间戳（仅旁车存储，不进记事本正文）
 
   // 主语音按钮：打开新建弹窗并开始录音
   async _toggleMainVoiceInput() {
     // 如果弹窗未打开，先打开
-    const modal = document.getElementById('taskModal');
-    if (!modal || modal.classList.contains('hidden')) {
+    const composeView = document.getElementById('taskComposeView');
+    if (!composeView || composeView.classList.contains('hidden')) {
       this.showTaskModal();
     }
     // 然后切换录音
@@ -5874,18 +6955,15 @@ const App = {
     const asrConfig = await window.electronAPI.asrGetConfig();
     const provider = asrConfig.provider || 'volcano';
 
-    if (provider === 'volcano' && (!asrConfig.volcano?.appId || !asrConfig.volcano?.token)) {
-      this.showToast('请先在设置中配置火山引擎 ASR', 'error');
-      return;
-    }
+    // 火山引擎：key 未配置时主进程会自动回退到「API 配置」中的 Ark Key，此处不做预检查
     if (provider === 'tencent' && (!asrConfig.tencent?.appId || !asrConfig.tencent?.secretId || !asrConfig.tencent?.secretKey)) {
       this.showToast('请先在设置中配置腾讯云 ASR', 'error');
       return;
     }
 
     // 确保弹窗已打开
-    const modal = document.getElementById('taskModal');
-    if (!modal || modal.classList.contains('hidden')) {
+    const composeView = document.getElementById('taskComposeView');
+    if (!composeView || composeView.classList.contains('hidden')) {
       this.showTaskModal();
     }
 
@@ -5897,8 +6975,12 @@ const App = {
     this._voiceTranscript = '';
     this._voicePartialText = '';
     this._voiceStartTime = Date.now();
+    this._voiceChunks = [];
+    this._voiceAudioBuffer = null;
     // 保存编辑器已有文本（录音结束后追加在前面）
     this._voicePreText = this._aiTaskEditor ? this._aiTaskEditor.getText().trim() : '';
+    // 同时保存原始 HTML：语音内容以追加方式写入，绝不覆盖/压平已有内容
+    this._voicePreHTML = this._aiTaskEditor ? this._aiTaskEditor.getHTML() : '';
 
     // 更新指示器状态
     const statusEl = document.getElementById('modalVoiceStatus');
@@ -5925,7 +7007,14 @@ const App = {
     });
 
     window.electronAPI.onASRResult((data) => {
-      if (data.isFinal) {
+      // 主进程已统一语义：accumulatedText=已稳定全文，preview=当前完整展示文本。
+      // 火山返回整场累积全文，若仍按增量 += 会重复拼接
+      const acc = typeof data.accumulatedText === 'string' ? data.accumulatedText : null;
+      if (acc !== null) {
+        this._voiceTranscript = acc;
+        const p = typeof data.preview === 'string' ? data.preview : acc;
+        this._voicePartialText = p.startsWith(acc) ? p.slice(acc.length) : p;
+      } else if (data.isFinal) {
         this._voiceTranscript += data.text;
         this._voicePartialText = '';
       } else {
@@ -5958,9 +7047,10 @@ const App = {
     this._voiceRecording = true;
 
     if (window.voiceRecorder) {
-      window.voiceRecorder.onChunk = async (pcmBuffer) => {
+      window.voiceRecorder.onChunk = (buf) => {
         try {
-          const uint8 = new Uint8Array(pcmBuffer);
+          // 仅实时转发给 ASR；完整录音由 recorder.stop() 合并返回
+          const uint8 = new Uint8Array(buf);
           window.electronAPI.asrAudioChunk(uint8).catch(() => {});
         } catch (e) {
           console.error('[Voice] onChunk error:', e);
@@ -5979,10 +7069,16 @@ const App = {
     if (!this._voiceRecording) return;
     this._voiceRecording = false;
 
-    // 停止录音
+    // 停止录音：onstop 后取回完整 webm Blob（已含最后一片），待保存到记事项时落盘
+    let blob = null;
     if (window.voiceRecorder) {
-      window.voiceRecorder.stop();
+      try { blob = await window.voiceRecorder.stop(); }
+      catch (e) { console.error('[Voice] recorder stop error:', e); }
+      // 记录录音时长（webm 常缺少时长头，播放器据此显示总时长与进度）
+      this._voiceAudioDuration = window.voiceRecorder.lastDuration || 0;
     }
+    this._voiceAudioBuffer = blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+    this._voiceChunks = [];
 
     // 停止 ASR
     let result = null;
@@ -6008,15 +7104,20 @@ const App = {
     if (result && result.text) {
       this._voiceTranscript = result.text;
     }
+    // 逐句时间戳：保留到保存记事项时写入录音旁车文件
+    if (result && Array.isArray(result.utterances)) {
+      this._voiceUtterances = result.utterances;
+    }
     this._voicePartialText = '';
 
     // 将识别结果填充到 AI 编辑器
     const finalText = this._voiceTranscript.trim();
     if (finalText) {
       if (this._aiTaskEditor) {
-        // 恢复录音前已有文本，追加最终识别结果
-        if (this._voicePreText) {
-          this._aiTaskEditor.setText(this._voicePreText + '\n' + finalText);
+        // 恢复录音前已有内容（保留原富文本 HTML），再追加最终识别结果，绝不刷掉已有文字
+        const spoken = this._aiTaskEditor._escapeHtml(finalText).replace(/\r?\n/g, '<br>');
+        if (this._voicePreHTML) {
+          this._aiTaskEditor.setHTML(this._voicePreHTML + '<p>' + spoken + '</p>');
         } else {
           this._aiTaskEditor.setText(finalText);
         }
@@ -6024,15 +7125,16 @@ const App = {
       }
       this.showToast(`已识别 ${finalText.length} 字`);
     } else {
-      // 没有识别到内容，恢复之前的文本
-      if (this._aiTaskEditor && this._voicePreText) {
-        this._aiTaskEditor.setText(this._voicePreText);
+      // 没有识别到内容，完整恢复之前的内容（保留格式）
+      if (this._aiTaskEditor && this._voicePreHTML) {
+        this._aiTaskEditor.setHTML(this._voicePreHTML);
       }
       this.showToast('未识别到语音内容', 'error');
     }
 
     this._voiceTranscript = '';
     this._voicePreText = '';
+    this._voicePreHTML = '';
   },
 
   _cancelVoiceInput() {
@@ -6055,17 +7157,20 @@ const App = {
     this._voiceTranscript = '';
     this._voicePartialText = '';
     this._voicePreText = '';
+    this._voiceChunks = [];
+    this._voiceAudioBuffer = null;
+    this._voiceAudioDuration = 0;
+    this._voiceUtterances = [];
   },
 
   // 实时更新 AI 编辑器内容（录音过程中）
   _updateAIEditorFromVoice() {
     if (!this._aiTaskEditor) return;
     const voiceText = this._voiceTranscript + this._voicePartialText;
-    if (voiceText) {
-      // 保留录音前已有文本，追加语音识别内容
-      const fullText = this._voicePreText ? this._voicePreText + '\n' + voiceText : voiceText;
-      this._aiTaskEditor.setText(fullText);
-    }
+    if (!voiceText) return;
+    // 保留录音前已有内容（含富文本格式），仅追加本次语音识别内容；绝不整体覆盖
+    const spoken = this._aiTaskEditor._escapeHtml(voiceText).replace(/\r?\n/g, '<br>');
+    this._aiTaskEditor.setHTML((this._voicePreHTML || '') + '<p>' + spoken + '</p>');
   },
 
   // ============ AI 聊天语音输入 ============
@@ -6105,10 +7210,7 @@ const App = {
     const asrConfig = await window.electronAPI.asrGetConfig();
     const provider = asrConfig.provider || 'volcano';
 
-    if (provider === 'volcano' && (!asrConfig.volcano?.appId || !asrConfig.volcano?.token)) {
-      this.showToast('请先在设置中配置火山引擎 ASR', 'error');
-      return;
-    }
+    // 火山引擎：key 未配置时主进程会自动回退到「API 配置」中的 Ark Key，此处不做预检查
     if (provider === 'tencent' && (!asrConfig.tencent?.appId || !asrConfig.tencent?.secretId || !asrConfig.tencent?.secretKey)) {
       this.showToast('请先在设置中配置腾讯云 ASR', 'error');
       return;
@@ -6144,7 +7246,13 @@ const App = {
     });
 
     window.electronAPI.onASRResult((data) => {
-      if (data.isFinal) {
+      // 同语音输入：以 accumulatedText / preview 为准，避免累积全文被重复追加
+      const acc = typeof data.accumulatedText === 'string' ? data.accumulatedText : null;
+      if (acc !== null) {
+        this._chatVoiceTranscript = acc;
+        const p = typeof data.preview === 'string' ? data.preview : acc;
+        this._chatVoicePartial = p.startsWith(acc) ? p.slice(acc.length) : p;
+      } else if (data.isFinal) {
         this._chatVoiceTranscript += data.text;
         this._chatVoicePartial = '';
       } else {
@@ -6272,23 +7380,20 @@ const App = {
   // ─── 语音 ASR 设置 ───
 
   _loadVoiceSettings() {
+    window.KnowledgeSettings?.sync();
     if (!window.electronAPI?.asrGetConfig) return;
 
     window.electronAPI.asrGetConfig().then(config => {
       // 供应商切换
       this._switchASRProvider(config.provider || 'volcano');
 
-      // 火山引擎
-      const vAppId = document.getElementById('asrVolcanoAppId');
-      const vToken = document.getElementById('asrVolcanoToken');
-      const vCluster = document.getElementById('asrVolcanoCluster');
-      if (vAppId) vAppId.value = config.volcano?.appId || '';
-      if (vToken) vToken.value = '';
-      if (vCluster) vCluster.value = config.volcano?.cluster || 'volcengine_streaming_common';
+      // 火山引擎（豆包大模型 2.0，Ark API Key 鉴权）
+      const vApiKey = document.getElementById('asrVolcanoApiKey');
+      if (vApiKey) vApiKey.value = '';
 
-      // 显示 token 已配置状态
-      if (config.volcano?.token) {
-        vToken.placeholder = '已配置（输入新值覆盖）';
+      // 显示 key 已配置状态
+      if (config.volcano?.apiKey) {
+        vApiKey.placeholder = '已配置（输入新值覆盖）';
       }
 
       // 腾讯云
@@ -6346,9 +7451,7 @@ const App = {
     const config = {
       provider,
       volcano: {
-        appId: document.getElementById('asrVolcanoAppId')?.value.trim() || '',
-        token: document.getElementById('asrVolcanoToken')?.value.trim() || '',
-        cluster: document.getElementById('asrVolcanoCluster')?.value.trim() || 'volcengine_streaming_common',
+        apiKey: document.getElementById('asrVolcanoApiKey')?.value.trim() || '',
       },
       tencent: {
         appId: document.getElementById('asrTencentAppId')?.value.trim() || '',
@@ -8834,15 +9937,6 @@ const App = {
     }
   },
 
-  /**
-   * 测试入口（DevTools Console 中执行 App._testNotify() 即可触发）
-   */
-  _testNotify() {
-    const fakeContent = document.createElement('div');
-    fakeContent.innerHTML = '<p>这是一条测试消息，用于验证 AI 完成提醒功能是否正常工作</p>';
-    return this._notifyADPCompleted(fakeContent, 8000);
-  },
-
   /** 判断 AI 助手 Tab 是否当前可见 */
   _isAIAssistantVisible() {
     try {
@@ -10390,7 +11484,21 @@ const App = {
     try {
       const data = localStorage.getItem('memora_chat_sessions');
       if (data) {
-        this._chatSessions = JSON.parse(data);
+        // 迁移：为没有 mode 字段的旧会话补全所属模式（无法精确区分的旧会话默认归入 agent）
+        this._chatSessions = JSON.parse(data).map(s => {
+          if (!s.mode) {
+            if (s.taskType === 'parallel') {
+              s.mode = (Array.isArray(s.agentTypes) && s.agentTypes[0]) || 'agent';
+            } else if (s.dshSessionId) {
+              s.mode = 'dsh';
+            } else if (s.ccSessionId) {
+              s.mode = 'cc';
+            } else {
+              s.mode = 'agent';
+            }
+          }
+          return s;
+        });
       }
       // 恢复上次激活的会话（用 localStorage 替代之前的 sessionStorage）
       const lastActiveId = localStorage.getItem('memora_active_session') ||
@@ -10433,6 +11541,7 @@ const App = {
       const toSave = this._chatSessions.map(s => ({
         id: s.id,
         title: s.title,
+        mode: s.mode || 'agent',
         messageCount: s.messageCount || 0,
         createdAt: s.createdAt,
         updatedAt: s.updatedAt || s.createdAt,
@@ -10637,6 +11746,16 @@ const App = {
     // 复制数组避免修改原数组
     let sorted = [...this._chatSessions];
 
+    // 非搜索状态下，只显示当前 AI 模式的会话（agent/llm/cc/dsh 各自独立）
+    if (!(keyword && keyword.trim())) {
+      const curMode = this._aiAssistantMode || 'cc';
+      sorted = sorted.filter(s => (s.mode || 'agent') === curMode);
+      if (sorted.length === 0) {
+        listEl.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--text-tertiary); font-size: 12px;">该模式下暂无对话</div>';
+        return;
+      }
+    }
+
     // 搜索过滤
     if (keyword && keyword.trim()) {
       const kw = keyword.trim().toLowerCase();
@@ -10755,6 +11874,8 @@ const App = {
       messageCount: 0,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
+      // 标记会话所属的 AI 模式：agent / llm / cc / dsh（按模式隔离会话）
+      mode: this._aiAssistantMode || 'cc',
       // 标记会话类型
       taskType: parallelModes ? 'parallel' : null,
       agentTypes: parallelModes || [], // 并行任务的 Agent 类型列表
@@ -10791,6 +11912,8 @@ const App = {
     this._initFeatureCards();
     // 持久化激活会话（localStorage 重启不丢）
     localStorage.setItem('memora_active_session', sessionId);
+    // 记录该模式各自的活跃会话
+    localStorage.setItem('memora_active_session_' + (this._aiAssistantMode || 'cc'), sessionId);
   },
 
   switchChatSession(sessionId) {
@@ -10821,6 +11944,10 @@ const App = {
     }
     this._renderChatSessionListWithPin();
     localStorage.setItem('memora_active_session', sessionId);
+    // 记录该模式各自的活跃会话
+    if (targetSession?.mode) {
+      localStorage.setItem('memora_active_session_' + targetSession.mode, sessionId);
+    }
 
     // CC 模式：更新工作目录指示器（每个会话可有不同 workdir）
     this._updateCCWorkdirBar();
@@ -11079,7 +12206,7 @@ const App = {
       conversationHistory,
       messagesHtml: msgHtml,
       metadata: {
-        exportedBy: 'Memora',
+        exportedBy: 'Memora Vault',
         exportedAt: new Date().toISOString(),
         platform: navigator.platform || 'unknown',
         userName: 'admin',
@@ -12724,6 +13851,8 @@ ${JSON.stringify(reportData, null, 2)}`;
           apiKey: document.getElementById('dshApiKey')?.value.trim() || undefined,
           provider: document.getElementById('dshProvider')?.value || undefined,
           model: document.getElementById('dshModel')?.value.trim() || undefined,
+          searchHarness: document.getElementById('dshSearchHarness')?.checked ?? undefined,
+          autoUpgrade: document.getElementById('dshAutoUpgrade')?.checked ?? undefined,
           defaultWorkdir: document.getElementById('dshDefaultWorkdir')?.value.trim() || undefined,
         });
       }
@@ -12779,6 +13908,33 @@ ${JSON.stringify(reportData, null, 2)}`;
       document.getElementById('highvolModel').value = '';
     }
     this.showToast('API配置已清空，将使用内置密钥');
+  },
+
+  /** 一键恢复 LLM 内置默认配置（内置密钥 + 内置 Base URL，清除自定义/大用量配置），立即生效无需点保存 */
+  async resetAPIConfig() {
+    const t = (k) => (window.i18n && window.i18n.t(k)) || k;
+    if (!window.electronAPI?.resetAPIConfig) {
+      this.showToast(t('settings.llmResetUnsupported'));
+      return;
+    }
+    try {
+      const config = await window.electronAPI.resetAPIConfig();
+      // Key 出于安全不回显（置空占位）；状态条与 get-api-config 口径保持一致
+      document.getElementById('apiKey').value = '';
+      document.getElementById('apiBaseUrl').value = config.baseUrl || '';
+      document.getElementById('apiModel').value = config.model || '';
+      document.getElementById('apiDailyLimit').value = String(config.dailyLimit ?? 100);
+      document.getElementById('currentKeyType').textContent =
+        `当前使用: ${config.isCustomKey ? '✏️ 自定义密钥' : '📦 内置密钥'}`;
+      document.getElementById('currentDailyLimit').textContent = `每日限制: ${config.dailyLimit}次`;
+      // 大用量配置已回退为空（留空 = 复用小用量配置）
+      document.getElementById('highvolApiKey').value = '';
+      document.getElementById('highvolBaseUrl').value = '';
+      document.getElementById('highvolModel').value = '';
+      this.showToast(t('settings.llmResetDone'));
+    } catch (e) {
+      this.showToast(`${t('settings.llmResetFail')}：${e?.message || ''}`, 'error');
+    }
   },
 
   async _testLLMConnection(type) {
@@ -13550,102 +14706,369 @@ ${JSON.stringify(reportData, null, 2)}`;
   
   async loadNotes(category = 'all') {
     if (!window.electronAPI) return;
-    
+
+    this._noteCurrentCategory = category;
+    this._noteIsSearching = false;
+
+    // 读取持久化的排序 / 分页偏好
+    const nbCfg = (this._settings && this._settings.notebook) || {};
+    if (nbCfg.sort) this._noteSort = nbCfg.sort;
+    if (nbCfg.pageSize) this._notePageSize = nbCfg.pageSize;
+    if (!this._notePage) this._notePage = 1;
+
     // 加载统计信息
     const stats = await window.electronAPI.notebookGetStats();
     document.getElementById('noteCount').textContent = stats.total || 0;
     document.getElementById('analyzedCount').textContent = stats.analyzedCount || 0;
-    
-    // 加载笔记列表
-    const result = await window.electronAPI.notebookGetNotes(category);
-    const noteList = document.getElementById('notebookList');
-    
-    if (result.notes && result.notes.length > 0) {
-      noteList.innerHTML = result.notes.map(note => {
-        // 图片检测：纯图片笔记 或 图文混合笔记
-        const isPureImage = note.category === 'image';
-        const hasImage = !!note.imagePath;
-        const imageThumbnail = hasImage
-          ? `<div class="note-image-thumb" data-image-path="${this.escapeHtml(note.imagePath)}" title="双击查看大图">
-               <div class="note-image-placeholder">🖼️ 加载中...</div>
-             </div>`
-          : '';
-        // 折叠视图：有 htmlContent 时使用富文本（含图片），否则纯文本
-        const hasHtmlContent = note.htmlContent && note.htmlContent.trim();
-        const contentPreview = isPureImage
-          ? `<p class="note-content">${this.escapeHtml(note.content.substring(0, 200))}</p>`
-          : hasHtmlContent
-          ? `<div class="note-content note-rich-preview">${note.htmlContent}</div>`
-          : `<p class="note-content">${this.escapeHtml(note.content.substring(0, 200))}${note.content.length > 200 ? '...' : ''}</p>`;
-        // 预览区内容：优先使用 htmlContent 富文本
-        const previewInnerContent = (note.htmlContent && note.htmlContent.trim())
-          ? `<div class="note-rich-text">${note.htmlContent}</div>`
-          : this.escapeHtml(note.content);
-        // 预览区：图文混合时同时展示文本和图片
-        const notePreview = isPureImage
-          ? `<div class="note-preview hidden" id="note-preview-${note.id}">
-               <div class="note-preview-image" data-image-path="${this.escapeHtml(note.imagePath)}"></div>
-               <div class="note-preview-hint">双击图片可放大</div>
-             </div>`
-          : hasImage
-          ? `<div class="note-preview hidden" id="note-preview-${note.id}">
-               <div class="note-preview-content" contenteditable="false" data-note-id="${note.id}">${previewInnerContent}</div>
-               <div class="note-preview-image" data-image-path="${this.escapeHtml(note.imagePath)}"></div>
-               <div class="note-preview-hint">点击复制文本 | 双击编辑</div>
-             </div>`
-          : `<div class="note-preview hidden" id="note-preview-${note.id}">
-               <div class="note-preview-content" contenteditable="false" data-note-id="${note.id}">${previewInnerContent}</div>
-               <div class="note-preview-hint">点击复制 | 双击编辑</div>
-             </div>`;
-        // 纯图片笔记隐藏"转为待办"和"提炼记忆"按钮
-        const imageActions = isPureImage
-          ? `<button class="note-btn note-btn-edit" data-action="edit" title="编辑笔记">✏️</button>
-             <button class="note-btn note-btn-download" data-action="download" title="下载图片">📥</button>
-             <button class="note-btn note-btn-danger" data-action="delete" title="删除笔记">🗑️</button>`
-          : `<button class="note-btn note-btn-edit" data-action="edit" title="编辑笔记">✏️</button>
-             <button class="note-btn note-btn-download" data-action="download" title="下载为 Markdown">📥</button>
-             <button class="note-btn note-btn-primary" data-action="convert" title="转为待办任务">✅</button>
-             <button class="note-btn note-btn-secondary" data-action="extract" title="提炼记忆">🧠</button>
-             <button class="note-btn note-btn-danger" data-action="delete" title="删除笔记">🗑️</button>`;
 
-        return `
-        <div class="note-item ${isPureImage ? 'note-item-image' : ''} ${hasImage ? 'note-item-has-image' : ''}" data-id="${note.id}" data-category="${note.category}" data-content-length="${note.content.length}" draggable="true">
-          <input type="checkbox" class="note-checkbox" data-note-id="${note.id}">
-          <div class="note-drag-handle" title="拖拽到左侧分类可修改分类">⠿</div>
-          <div class="note-body">
-            ${imageThumbnail}
-            <div class="note-header">
-              <h3 class="note-title">${this.escapeHtml(note.title)}</h3>
-              <span class="note-category note-category-clickable" data-id="${note.id}" data-category="${note.category}" title="点击修改分类">${this.getNoteCategoryLabel(note.category)}</span>
-            </div>
-            ${contentPreview}
-            ${notePreview}
-            <div class="note-footer">
-              <span class="note-date">${new Date(note.createdAt).toLocaleString()}</span>
-              ${note.analyzed ? '<span class="note-analyzed">已分析</span>' : ''}
-              ${this.getAnalysisStatusTag(note)}
-              ${(note.analysis?.expertMatched || note.linkedSessionId) ? `
-                <span class="note-agent-badge">
-                  <span class="note-agent-icon">🤖</span>
-                  <span class="note-agent-text">${this.escapeHtml(note.analysis?.matchedExpertName || note.linkedExpertName || 'AI 专家')}已处理</span>
-                  <button class="note-agent-jump" data-note-id="${note.id}">查看结果 →</button>
-                </span>
-              ` : ''}
-              <div class="note-actions">
-                ${imageActions}
-              </div>
-            </div>
-          </div>
-        </div>`;
-      }).join('');
-      this.bindNoteDragEvents();
-      this.bindNoteCheckboxEvents();
-      // 异步加载图片缩略图
-      this._loadNoteImageThumbnails(noteList);
-    } else {
+    // 加载全部笔记（缓存用，前端分页）
+    const result = await window.electronAPI.notebookGetNotes(category);
+    const raw = result.notes || [];
+
+    // 全量笔记映射（含已归入文件夹的笔记），供文件夹卡片 / 弹窗使用
+    try { window.NoteCompose?.setNoteMap?.(raw); } catch (e) {}
+
+    // 已归入文件夹的笔记从顶层列表隐藏（通过文件夹卡片访问）
+    this._noteAllNotes = this._sortNotes(raw.filter(n => !n.folderId));
+
+    // 页码边界校正
+    const totalPages = Math.max(1, Math.ceil(this._noteAllNotes.length / this._notePageSize));
+    if (this._notePage > totalPages) this._notePage = totalPages;
+
+    // 清除标签筛选状态（高亮由随后 renderTagList 重建）
+    this._activeSidebarTag = null;
+    const tagList = document.getElementById('tagList');
+    if (tagList) tagList.querySelectorAll('.active-tag').forEach(el => el.classList.remove('active-tag'));
+
+    this._setupNoteBoardControls();
+    this._syncSortControl();
+    this._renderNoteChunk();
+    this._refreshPaginationFooter();
+    this.renderTagList(); // 同步渲染标签列表
+    try { window.NoteCompose?.refreshFolders?.(); } catch (e) {}
+  },
+
+  /** 按当前排序模式排序（不修改入参） */
+  _sortNotes(notes) {
+    const timeDesc = (key) => [...notes].sort((a, b) =>
+      new Date(b[key] || 0) - new Date(a[key] || 0));
+    switch (this._noteSort) {
+      case 'updated':
+        // 修改时间倒序，收藏仍上浮
+        return this._pinTop(timeDesc('updatedAt'));
+      case 'pinned':
+        return [...notes].sort((a, b) => {
+          const pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0;
+          if (pa !== pb) return pb - pa;
+          return new Date(b.createdAt) - new Date(a.createdAt);
+        });
+      case 'manual':
+        return [...notes].sort((a, b) => {
+          const oa = typeof a.order === 'number' ? a.order : Infinity;
+          const ob = typeof b.order === 'number' ? b.order : Infinity;
+          return oa - ob;
+        });
+      case 'created':
+      default:
+        return this._pinTop(timeDesc('createdAt'));
+    }
+  },
+
+  /** 稳定地把收藏项上浮到顶部（保持组内既有顺序） */
+  _pinTop(arr) {
+    return arr.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  },
+
+  /** 排序控件一次性绑定 */
+  _setupNoteBoardControls() {
+    if (this._noteBoardBound) return;
+    const sel = document.getElementById('notebookSortSelect');
+    if (!sel) return;
+    this._noteBoardBound = true;
+    sel.addEventListener('change', () => {
+      this._noteSort = sel.value;
+      this._notePage = 1;
+      this._persistNotebookCfg();
+      this._noteAllNotes = this._sortNotes(this._noteAllNotes);
+      this._renderNoteChunk();
+      this._refreshPaginationFooter();
+    });
+  },
+
+  _syncSortControl() {
+    const sel = document.getElementById('notebookSortSelect');
+    if (sel && sel.value !== this._noteSort) sel.value = this._noteSort;
+  },
+
+  /** 持久化排序 / 分页偏好 */
+  _persistNotebookCfg() {
+    if (!this._settings) return;
+    this._settings.notebook = {
+      ...(this._settings.notebook || {}),
+      sort: this._noteSort,
+      pageSize: this._notePageSize
+    };
+    Store.saveSettings(this._settings);
+  },
+
+  /** 清除列表内全部拖拽定位标记 */
+  _clearNoteDropMarkers() {
+    document.querySelectorAll('#notebookList .note-item').forEach(n =>
+      n.classList.remove('drop-before', 'drop-after', 'merge-drop-target'));
+  },
+
+  /** 持久隐藏「知识 / 资产 / 洞察」标签入口（仅隐藏，不删功能） */
+  _applyExploreTabHide() {
+    const hide = this._settings?.notebook?.hideExploreTabs;
+    document.body.classList.toggle('hide-explore-tabs', hide !== false);
+  },
+
+  /**
+   * 手动移动笔记位置。采用相邻 order 插值，仅需一次更新。
+   */
+  async _reorderNote(sourceId, targetId, position) {
+    const arr = this._noteAllNotes.slice();
+    const si = arr.findIndex(n => n.id === sourceId);
+    if (si === -1) return;
+    const [moved] = arr.splice(si, 1);
+    let ti = arr.findIndex(n => n.id === targetId);
+    if (ti === -1) ti = arr.length - 1;
+    const insertIndex = position === 'before' ? ti : ti + 1;
+    arr.splice(insertIndex, 0, moved);
+
+    const prev = arr[insertIndex - 1];
+    const next = arr[insertIndex + 1];
+    const num = v => v && typeof v.order === 'number' && isFinite(v.order);
+
+    try {
+      let newOrder;
+      if (num(prev) && num(next)) newOrder = (prev.order + next.order) / 2;
+      else if (num(prev)) newOrder = prev.order + 1;
+      else if (num(next)) newOrder = next.order - 1;
+      else newOrder = await this._renumberOrders(arr);
+
+      await window.electronAPI.notebookUpdateNote(sourceId, { order: newOrder });
+      this._noteSort = 'manual';
+      this._persistNotebookCfg();
+      this._syncSortControl();
+      await this.loadNotes(this._noteCurrentCategory);
+    } catch (err) {
+      console.error('reorder failed:', err);
+      this.showToast('移动位置失败', 'error');
+    }
+  },
+
+  /** 缺少可插值的 order 基准时，整体重排并返回基准起点（顺序号递增） */
+  async _renumberOrders(arr) {
+    const base = Date.now();
+    for (let i = 0; i < arr.length; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await window.electronAPI.notebookUpdateNote(arr[i].id, { order: base + i });
+    }
+    return base;
+  },
+  _renderNoteChunk() {
+    const noteList = document.getElementById('notebookList');
+    const notes = this._noteAllNotes;
+
+    // 列表重建会丢弃所有复选框的勾选状态（切换分类 / 排序 / 翻页等），
+    // 必须同步清空批量选择栏，否则会出现「已选 N 项」残留但无任何勾选
+    this.hideNotebookBatchBar();
+
+    if (notes.length === 0) {
       noteList.innerHTML = `<div class="empty-state">${window.i18n?.t('notebook.empty') || '暂无笔记'}</div>`;
       this.hideNotebookBatchBar();
+      noteList.scrollTop = 0;
+      return;
     }
+
+    const start = (this._notePage - 1) * this._notePageSize;
+    const slice = notes.slice(start, start + this._notePageSize);
+    noteList.innerHTML = slice.map(note => this._renderNoteItem(note)).join('');
+    noteList.scrollTop = 0;
+    this.bindNoteDragEvents();
+    this.bindNoteCheckboxEvents();
+    this._loadNoteImageThumbnails(noteList);
+  },
+
+  /** 跳转到指定页（带边界校正） */
+  goNotePage(page) {
+    const totalPages = Math.max(1, Math.ceil(this._noteAllNotes.length / this._notePageSize));
+    this._notePage = Math.min(Math.max(1, page), totalPages);
+    this._renderNoteChunk();
+    this._refreshPaginationFooter();
+  },
+
+  /** 紧凑页码窗口：首页 + 当前页前后一屏 + 末页，其余用 … */
+  _pageWindow(cur, total) {
+    const win = [];
+    const pushRange = (a, b) => { for (let i = a; i <= b; i++) win.push(i); };
+    if (total <= 7) { pushRange(1, total); return win; }
+    win.push(1);
+    const left = Math.max(2, cur - 1), right = Math.min(total - 1, cur + 1);
+    if (left > 2) win.push('…');
+    pushRange(left, right);
+    if (right < total - 1) win.push('…');
+    win.push(total);
+    return win;
+  },
+
+  /** 渲染单条笔记 HTML */
+  _renderNoteItem(note) {
+    const isPureImage = note.category === 'image';
+    const hasImage = !!note.imagePath;
+    const imageThumbnail = hasImage
+      ? `<div class="note-image-thumb" data-image-path="${this.escapeHtml(note.imagePath)}" title="双击查看大图">
+           <div class="note-image-placeholder">🖼️ 加载中...</div>
+         </div>`
+      : '';
+    const hasHtmlContent = note.htmlContent && note.htmlContent.trim();
+    // 优先展示 AI 摘要，降级为内容截断
+    const summaryText = note.aiSummary || note.content.substring(0, 200);
+    const hasMoreContent = !note.aiSummary && note.content.length > 200;
+    const contentPreview = isPureImage
+      ? `<p class="note-content">${this.escapeHtml(note.content.substring(0, 200))}</p>`
+      : `<p class="note-content note-content-summary">${this.escapeHtml(summaryText)}${hasMoreContent ? '...' : ''}</p>`;
+    const previewInnerContent = (note.htmlContent && note.htmlContent.trim())
+      ? `<div class="note-rich-text">${note.htmlContent}</div>`
+      : this.escapeHtml(note.content);
+    const notePreview = isPureImage
+      ? `<div class="note-preview hidden" id="note-preview-${note.id}">
+           <div class="note-preview-image" data-image-path="${this.escapeHtml(note.imagePath)}"></div>
+           <div class="note-preview-hint">双击图片可放大</div>
+         </div>`
+      : hasImage
+      ? `<div class="note-preview hidden" id="note-preview-${note.id}">
+           <div class="note-preview-content" contenteditable="false" data-note-id="${note.id}">${previewInnerContent}</div>
+           <div class="note-preview-image" data-image-path="${this.escapeHtml(note.imagePath)}"></div>
+           <div class="note-preview-hint">点击编辑 · <span class="note-preview-copy-btn" data-note-id="${note.id}">📋 复制内容</span></div>
+         </div>`
+      : `<div class="note-preview hidden" id="note-preview-${note.id}">
+           <div class="note-preview-content" contenteditable="false" data-note-id="${note.id}">${previewInnerContent}</div>
+           <div class="note-preview-hint">点击编辑 · <span class="note-preview-copy-btn" data-note-id="${note.id}">📋 复制内容</span></div>
+         </div>`;
+    const audioBtn = note.audioPath
+      ? `<button class="note-btn note-btn-audio" data-action="audio" title="音频知识视图">🎧</button>` : '';
+    const imageActions = isPureImage
+      ? `<button class="note-btn note-btn-download" data-action="download" title="下载图片">📥</button>
+         <button class="note-btn note-btn-danger" data-action="delete" title="删除笔记">🗑️</button>`
+      : `${audioBtn}
+         <button class="note-btn note-btn-download" data-action="download" title="下载为 Markdown">📥</button>
+         <button class="note-btn note-btn-primary" data-action="convert" title="转为待办任务">✅</button>
+         <button class="note-btn note-btn-secondary" data-action="extract" title="提炼记忆">🧠</button>
+         <button class="note-btn note-btn-danger" data-action="delete" title="删除笔记">🗑️</button>`;
+
+    return `
+    <div class="note-item ${isPureImage ? 'note-item-image' : ''} ${hasImage ? 'note-item-has-image' : ''} ${note.pinned ? 'note-item-pinned' : ''}" data-id="${note.id}" data-category="${note.category}" data-content-length="${note.content.length}" draggable="true">
+      <input type="checkbox" class="note-checkbox" data-note-id="${note.id}">
+      <div class="note-drag-handle" title="拖拽到左侧分类可修改分类">⠿</div>
+      <div class="note-body">
+        ${imageThumbnail}
+        <div class="note-header">
+          <h3 class="note-title">${this.escapeHtml(note.title)}</h3>
+          <span class="note-category note-category-clickable" data-id="${note.id}" data-category="${note.category}" title="点击修改分类">${this.getNoteCategoryLabel(note.category)}</span>
+          <button class="note-pin-btn ${note.pinned ? 'pinned' : ''}" data-action="pin" data-note-id="${note.id}" title="${note.pinned ? '取消置顶' : '置顶'}">${note.pinned ? '★' : '☆'}</button>
+        </div>
+        ${this._renderNoteTags(note)}
+        ${contentPreview}
+        ${notePreview}
+        <div class="note-footer">
+          <span class="note-date">${new Date(note.createdAt).toLocaleString()}</span>
+          ${note.analyzed ? '<span class="note-analyzed">已分析</span>' : ''}
+          ${this.getAnalysisStatusTag(note)}
+          ${this.getLayaTag(note)}
+          ${(note.analysis?.expertMatched || note.linkedSessionId) ? `
+            <span class="note-agent-badge">
+              <span class="note-agent-icon">🤖</span>
+              <span class="note-agent-text">${this.escapeHtml(note.analysis?.matchedExpertName || note.linkedExpertName || 'AI 专家')}已处理</span>
+              <button class="note-agent-jump" data-note-id="${note.id}">查看结果 →</button>
+            </span>
+          ` : ''}
+          <div class="note-actions">
+            ${imageActions}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  },
+
+  /** 渲染笔记标签行 */
+  _renderNoteTags(note) {
+    const tags = note.tags || [];
+    if (tags.length === 0) return '';
+    return `<div class="note-tags">${tags.map(t => `<span class="note-tag-chip">${this.escapeHtml(t)}</span>`).join('')}</div>`;
+  },
+
+  /** 更新分页底栏：区间信息 + 翻页按钮 + 每页条数 */
+  _refreshPaginationFooter() {
+    const footer = document.getElementById('notebookPagination');
+    if (!footer) return;
+    const total = this._noteAllNotes.length;
+    if (total === 0) { footer.classList.add('hidden'); return; }
+    footer.classList.remove('hidden');
+
+    const totalPages = Math.max(1, Math.ceil(total / this._notePageSize));
+    const cur = this._notePage;
+    const from = (cur - 1) * this._notePageSize + 1;
+    const to = Math.min(cur * this._notePageSize, total);
+
+    const pageBtn = (label, page, { active = false, disabled = false } = {}) =>
+      `<button type="button" class="pg-btn${active ? ' active' : ''}${disabled ? ' disabled' : ''}" data-page="${page}"${disabled ? ' disabled' : ''}>${label}</button>`;
+
+    let pagesHtml = pageBtn('‹', cur - 1, { disabled: cur <= 1 });
+    this._pageWindow(cur, totalPages).forEach(p => {
+      if (p === '…') pagesHtml += `<span class="pg-ellipsis">…</span>`;
+      else pagesHtml += pageBtn(String(p), p, { active: p === cur });
+    });
+    pagesHtml += pageBtn('›', cur + 1, { disabled: cur >= totalPages });
+
+    footer.innerHTML = `
+      <span class="pagination-info">${from}–${to} / ${total}</span>
+      <span class="pagination-pages">${pagesHtml}</span>
+      <span class="pagination-size">
+        <select class="pagination-select" id="notePageSizeSelect" title="${window.i18n?.t('notebook.pageSize') || '每页条数'}">
+          ${[10, 20, 50, 100].map(s =>
+            `<option value="${s}"${s === this._notePageSize ? ' selected' : ''}>${s} / ${window.i18n?.t('notebook.pageUnit') || '页'}</option>`
+          ).join('')}
+        </select>
+      </span>
+    `;
+
+    footer.querySelectorAll('.pg-btn[data-page]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.classList.contains('disabled')) return;
+        const p = parseInt(btn.dataset.page, 10);
+        if (!isNaN(p)) this.goNotePage(p);
+      });
+    });
+
+    document.getElementById('notePageSizeSelect')?.addEventListener('change', (e) => {
+      this._notePageSize = parseInt(e.target.value, 10);
+      this._notePage = 1;
+      this._persistNotebookCfg();
+      this._renderNoteChunk();
+      this._refreshPaginationFooter();
+    });
+  },
+
+  /** 设置滚动到底部自动加载更多 */
+  _setupNoteScrollListener() {
+    const container = document.getElementById('notebookList');
+    if (!container) return;
+    // 移除旧监听
+    if (this._noteScrollHandler && container.removeEventListener) {
+      container.removeEventListener('scroll', this._noteScrollHandler);
+    }
+    this._noteScrollHandler = () => {
+      if (this._noteDisplayLimit >= this._noteAllNotes.length) return;
+      const threshold = 100; // 距离底部 100px 时触发
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - threshold) {
+        this._noteDisplayLimit = Math.min(this._noteDisplayLimit + this._notePageSize, this._noteAllNotes.length);
+        this._renderNoteChunk();
+        this._refreshPaginationFooter();
+      }
+    };
+    container.addEventListener('scroll', this._noteScrollHandler);
   },
   
   // 异步加载图片笔记缩略图（避免阻塞列表渲染）
@@ -13682,61 +15105,81 @@ ${JSON.stringify(reportData, null, 2)}`;
     const preview = document.getElementById(`note-preview-${noteId}`);
     if (preview) {
       preview.classList.toggle('hidden');
+      // 展开编辑时隐藏摘要预览，为编辑区留出空间
+      const noteItem = preview.closest('.note-item');
+      if (noteItem) {
+        const summary = noteItem.querySelector('.note-content-summary');
+        if (summary) {
+          summary.style.display = preview.classList.contains('hidden') ? '' : 'none';
+        }
+      }
+      // 展开时异步加载相关笔记
+      if (!preview.classList.contains('hidden')) {
+        setTimeout(() => this.showRelatedNotes(noteId), 300);
+      }
     }
+  },
+
+  // 全屏图片查看器（单例，图片笔记与 DrawNote 产物共用）
+  _ensureImageViewer() {
+    let overlay = document.getElementById('imageViewerOverlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'imageViewerOverlay';
+    overlay.className = 'image-viewer-overlay';
+    overlay.innerHTML = `
+      <div class="image-viewer-backdrop"></div>
+      <div class="image-viewer-container">
+        <img id="imageViewerImg" class="image-viewer-img" alt="图片预览">
+        <div class="image-viewer-toolbar">
+          <span id="imageViewerTitle" class="image-viewer-title"></span>
+          <div class="image-viewer-actions">
+            <button class="image-viewer-btn" id="imageViewerReveal" title="在访达中显示" style="display:none">📁</button>
+            <button class="image-viewer-btn" id="imageViewerZoomIn" title="放大">🔍+</button>
+            <button class="image-viewer-btn" id="imageViewerZoomOut" title="缩小">🔍-</button>
+            <button class="image-viewer-btn" id="imageViewerReset" title="还原">↺</button>
+            <button class="image-viewer-btn image-viewer-close-btn" id="imageViewerClose" title="关闭">✕</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+
+    overlay.querySelector('.image-viewer-backdrop').addEventListener('click', () => this.closeImageModal());
+    overlay.querySelector('#imageViewerClose').addEventListener('click', () => this.closeImageModal());
+    overlay.querySelector('#imageViewerZoomIn').addEventListener('click', () => {
+      const img = document.getElementById('imageViewerImg');
+      img.style.transform = `scale(${Math.min(parseFloat(img.style.transform?.replace('scale(','').replace(')','') || 1) * 1.25, 5)})`;
+    });
+    overlay.querySelector('#imageViewerZoomOut').addEventListener('click', () => {
+      const img = document.getElementById('imageViewerImg');
+      img.style.transform = `scale(${Math.max(parseFloat(img.style.transform?.replace('scale(','').replace(')','') || 1) * 0.8, 0.25)})`;
+    });
+    overlay.querySelector('#imageViewerReset').addEventListener('click', () => {
+      document.getElementById('imageViewerImg').style.transform = 'scale(1)';
+    });
+    overlay.querySelector('#imageViewerReveal').addEventListener('click', () => {
+      const p = this._imageViewerFilePath;
+      if (p) window.electronAPI?.dshRevealOutput?.({ filePath: p });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && overlay && !overlay.classList.contains('hidden')) {
+        this.closeImageModal();
+      }
+    });
+    return overlay;
   },
 
   // 全屏查看图片笔记
   async openImageModal(noteId) {
     const note = this._findNoteById(noteId);
     if (!note || !note.imagePath) return;
+    const overlay = this._ensureImageViewer();
 
-    let overlay = document.getElementById('imageViewerOverlay');
-    if (!overlay) {
-      overlay = document.createElement('div');
-      overlay.id = 'imageViewerOverlay';
-      overlay.className = 'image-viewer-overlay';
-      overlay.innerHTML = `
-        <div class="image-viewer-backdrop"></div>
-        <div class="image-viewer-container">
-          <img id="imageViewerImg" class="image-viewer-img" alt="图片预览">
-          <div class="image-viewer-toolbar">
-            <span id="imageViewerTitle" class="image-viewer-title"></span>
-            <div class="image-viewer-actions">
-              <button class="image-viewer-btn" id="imageViewerZoomIn" title="放大">🔍+</button>
-              <button class="image-viewer-btn" id="imageViewerZoomOut" title="缩小">🔍-</button>
-              <button class="image-viewer-btn" id="imageViewerReset" title="还原">↺</button>
-              <button class="image-viewer-btn image-viewer-close-btn" id="imageViewerClose" title="关闭">✕</button>
-            </div>
-          </div>
-        </div>`;
-      document.body.appendChild(overlay);
-
-      // 事件绑定（只绑定一次）
-      overlay.querySelector('.image-viewer-backdrop').addEventListener('click', () => this.closeImageModal());
-      overlay.querySelector('#imageViewerClose').addEventListener('click', () => this.closeImageModal());
-      overlay.querySelector('#imageViewerZoomIn').addEventListener('click', () => {
-        const img = document.getElementById('imageViewerImg');
-        img.style.transform = `scale(${Math.min(parseFloat(img.style.transform?.replace('scale(','').replace(')','') || 1) * 1.25, 5)})`;
-      });
-      overlay.querySelector('#imageViewerZoomOut').addEventListener('click', () => {
-        const img = document.getElementById('imageViewerImg');
-        img.style.transform = `scale(${Math.max(parseFloat(img.style.transform?.replace('scale(','').replace(')','') || 1) * 0.8, 0.25)})`;
-      });
-      overlay.querySelector('#imageViewerReset').addEventListener('click', () => {
-        document.getElementById('imageViewerImg').style.transform = 'scale(1)';
-      });
-      // ESC 关闭
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && overlay && !overlay.classList.contains('hidden')) {
-          this.closeImageModal();
-        }
-      });
-    }
-
-    // 加载图片
     const imgEl = document.getElementById('imageViewerImg');
     imgEl.style.transform = 'scale(1)';
     imgEl.src = '';
+    this._imageViewerFilePath = null;
+    document.getElementById('imageViewerReveal').style.display = 'none';
     document.getElementById('imageViewerTitle').textContent = note.title || '图片预览';
 
     try {
@@ -13754,9 +15197,217 @@ ${JSON.stringify(reportData, null, 2)}`;
     overlay.classList.remove('hidden');
   },
 
+  // 预览本地文件图片（DrawNote 产物：dataUrl + 可选绝对路径）
+  openImageFilePreview({ title, dataUrl, filePath } = {}) {
+    if (!dataUrl) return;
+    const overlay = this._ensureImageViewer();
+    const imgEl = document.getElementById('imageViewerImg');
+    imgEl.style.transform = 'scale(1)';
+    imgEl.src = dataUrl;
+    this._imageViewerFilePath = filePath || null;
+    document.getElementById('imageViewerReveal').style.display = filePath ? '' : 'none';
+    document.getElementById('imageViewerTitle').textContent = title || '图片预览';
+    overlay.classList.remove('hidden');
+  },
+
   closeImageModal() {
     const overlay = document.getElementById('imageViewerOverlay');
     if (overlay) overlay.classList.add('hidden');
+  },
+
+  // ================= DrawNote（dsh drawnote skill 生成精美笔记图片） =================
+
+  _showDrawNoteProgress() {
+    let card = document.getElementById('drawNoteProgress');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'drawNoteProgress';
+      card.className = 'dn-progress';
+      card.innerHTML =
+        '<div class="dnp-head"><span class="dnp-spin">◌</span><span class="dnp-status" data-role="status"></span></div>' +
+        '<div class="dnp-log" data-role="log"></div>' +
+        '<div class="dnp-actions" data-role="actions"></div>';
+      document.body.appendChild(card);
+    }
+    card.classList.remove('error');
+    card.querySelector('[data-role="log"]').innerHTML = '';
+    card.querySelector('[data-role="actions"]').innerHTML = '';
+    this._setDrawNoteStatus(window.i18n?.t('notebook.dn.preparing') || '正在准备 DrawNote…');
+    return card;
+  },
+
+  _setDrawNoteStatus(text) {
+    const el = document.querySelector('#drawNoteProgress [data-role="status"]');
+    if (el) el.textContent = text;
+  },
+
+  _appendDrawNoteLog(line) {
+    const log = document.querySelector('#drawNoteProgress [data-role="log"]');
+    if (!log || !line) return;
+    const div = document.createElement('div');
+    div.textContent = '· ' + line;
+    log.appendChild(div);
+    while (log.childNodes.length > 100) log.removeChild(log.firstChild);
+    log.scrollTop = log.scrollHeight;
+  },
+
+  _finishDrawNoteProgress(msg, detail) {
+    const card = document.getElementById('drawNoteProgress');
+    if (!card) return;
+    card.classList.add('error');
+    this._setDrawNoteStatus(window.i18n?.t('notebook.dn.failed') || '生成失败');
+    const log = card.querySelector('[data-role="log"]');
+    if (msg) {
+      const div = document.createElement('div');
+      div.className = 'dnp-err';
+      div.textContent = '⚠️ ' + msg;
+      log.appendChild(div);
+    }
+    if (detail) {
+      const pre = document.createElement('pre');
+      pre.className = 'dnp-detail';
+      pre.textContent = String(detail).slice(0, 4000);
+      log.appendChild(pre);
+    }
+    const actions = card.querySelector('[data-role="actions"]');
+    actions.innerHTML = '';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'dnp-btn';
+    closeBtn.textContent = window.i18n?.t('notebook.dn.close') || '关闭';
+    closeBtn.addEventListener('click', () => this._closeDrawNoteProgress());
+    actions.appendChild(closeBtn);
+  },
+
+  _closeDrawNoteProgress() {
+    document.getElementById('drawNoteProgress')?.remove();
+  },
+
+  async drawNoteFromText({ title, text } = {}) {
+    const api = window.electronAPI;
+    const tdn = (k, d) => window.i18n?.t(k) || d;
+    if (!api?.dshInvoke) { this.showToast('dsh unavailable', 'error'); return; }
+
+    let cfg = null;
+    try { cfg = await api.dshGetConfig(); } catch (_) {}
+    if (!cfg?.apiKey) {
+      this.showToast(tdn('notebook.dn.noKey', 'dsh API Key 未配置，请先在 AI 助手设置中配置'), 'error');
+      return;
+    }
+
+    // 首次需要下载 Chromium（约 150MB），显式征得用户同意
+    let depStatus = null;
+    try { depStatus = await api.dshSkillStatus({ skill: 'drawnote' }); } catch (_) {}
+    if (!depStatus || !depStatus.ready) {
+      const ok = window.confirm(tdn('notebook.dn.depsConfirm',
+        '首次使用「精美图片」需要下载 Playwright Chromium 组件（约 150MB，仅一次），是否继续？'));
+      if (!ok) return;
+    }
+
+    const startedAt = Date.now();
+    this._showDrawNoteProgress();
+
+    let prep = null;
+    const offLog = api.onDshSkillLog
+      ? api.onDshSkillLog((p) => { if (p.skill === 'drawnote') this._appendDrawNoteLog(p.line); })
+      : null;
+    try {
+      prep = await api.dshPrepareSkill({ skill: 'drawnote' });
+    } finally {
+      if (offLog) { try { offLog(); } catch (_) {} }
+    }
+    if (!prep?.ok) { this._finishDrawNoteProgress((prep && prep.error) || 'skill prepare failed'); return; }
+    const workdir = prep.workdir;
+
+    const prompt = [
+      '请使用 drawnote-skill skill（dsh 中注册的 skill 名称为 drawnote-skill，位于 skills/drawnote 目录；SKILL.md 已内置全部模板与风格指南，严格按其流程：先设计 HTML+CSS，再用 scripts/capture.js 调用 playwright 截图。playwright 与 chromium 均已预装，严禁执行 npm install / npx / playwright install 等任何安装命令）。',
+      '',
+      '任务：根据下面的笔记内容，生成一张【精美的中文可视化笔记 / 信息图图片】。风格、配色、版式由你结合内容选择（手写笔记、思维导图、流程图、信息图均可）；要求设计精致、层次清晰、重点突出、留白合理；截图宽度 1080px，内容完整不截断。',
+      '',
+      '硬性约束：',
+      '1. 严禁联网：禁止 WebSearch、外部 URL、CDN、网络字体、外链图片；只能使用系统字体与纯 CSS / 内联 SVG。',
+      '2. 只能使用我提供的笔记内容，不要读取任何其它文件，不要虚构事实或补充笔记中不存在的数据。',
+      '3. 产物必须保存到当前工作目录，文件名严格形如 drawnote_YYYYMMDD_HHMMSS.png（可同时保留同名 .html）。',
+      '4. 完成后最终回复只输出一行：PNG 文件的绝对路径，不要输出其它内容。',
+      '',
+      '笔记标题：' + (title || '（无标题）'),
+      '笔记正文：',
+      text,
+    ].join('\n');
+
+    const sid = 'memora-drawnote-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    let resultText = '';
+    let toolCount = 0;
+    let settled = false;
+    let offStream = null;
+
+    const finalize = async (evt) => {
+      if (settled) return;
+      settled = true;
+      if (offStream) { try { offStream(); } catch (_) {} }
+      if (evt.aborted) { this._finishDrawNoteProgress('已中止'); return; }
+      this._setDrawNoteStatus(tdn('notebook.dn.looking', '正在查找生成的图片…'));
+
+      let filePath = null;
+      try {
+        const found = await api.dshFindOutput({ workdir, prefix: 'drawnote_', ext: '.png', sinceMs: startedAt });
+        filePath = (found && found.file && found.file.path) || null;
+      } catch (_) {}
+      if (!filePath) {
+        const raw = evt.result || resultText || '';
+        const m = raw.match(/([/][^\s'"`<>，。；|]+?\.png)/);
+        if (m) filePath = m[1];
+      }
+      if (!filePath) {
+        this._finishDrawNoteProgress(
+          tdn('notebook.dn.noOutput', '未找到生成的 PNG 文件'),
+          evt.result || resultText || '');
+        return;
+      }
+      let img = null;
+      try { img = await api.dshReadImage({ filePath }); } catch (_) {}
+      if (img && img.success) {
+        this._closeDrawNoteProgress();
+        this.openImageFilePreview({ title: title ? '🎨 ' + title : 'DrawNote', dataUrl: img.dataUrl, filePath });
+        this.showToast(tdn('notebook.dn.ready', '精美图片已生成'), 'success');
+      } else {
+        this._finishDrawNoteProgress((img && img.error) || tdn('notebook.dn.readFail', '图片读取失败'), filePath);
+      }
+    };
+
+    offStream = api.onDSHStream((evt) => {
+      if (!evt || evt.sessionId !== sid) return;
+      if (evt.event === 'tool_use') {
+        toolCount += 1;
+        this._setDrawNoteStatus(tdn('notebook.dn.running', 'dsh 正在生成精美图片…') + ' · ' + toolCount);
+      } else if (evt.event === 'delta' && evt.content) {
+        resultText += evt.content;
+      } else if (evt.event === 'info' && evt.content) {
+        this._appendDrawNoteLog(evt.content);
+      } else if (evt.event === 'error') {
+        this._appendDrawNoteLog('⚠️ ' + (evt.error || ''));
+      } else if (evt.event === 'done') {
+        finalize(evt);
+      }
+    });
+
+    this._setDrawNoteStatus(tdn('notebook.dn.running', 'dsh 正在生成精美图片…'));
+    let r = null;
+    try {
+      r = await api.dshInvoke({ message: prompt, sessionId: sid, workdir });
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        if (offStream) { try { offStream(); } catch (_) {} }
+        this._finishDrawNoteProgress(e.message);
+      }
+      return;
+    }
+    if (r && r.success === false && !settled) {
+      settled = true;
+      if (offStream) { try { offStream(); } catch (_) {} }
+      this._finishDrawNoteProgress(r.error || 'invoke failed');
+    }
   },
 
   _findNoteById(noteId) {
@@ -13776,16 +15427,18 @@ ${JSON.stringify(reportData, null, 2)}`;
     let tags = '';
     const status = note.analysis.status;
     
-    // SMART 标签（优先展示）
-    const smartLevel = note.analysis.smartLevel;
-    if (smartLevel === 'smart_full') {
-      tags += '<span class="note-status-tag tag-smart-full" title="SMART五要素齐全">SMART</span>';
-    } else if (smartLevel === 'smart_partial') {
-      const missing = note.analysis.smartMissing || [];
-      tags += `<span class="note-status-tag tag-smart-partial" title="缺少: ${missing.join(', ')}">待完善</span>`;
-    } else if (smartLevel === 'smart_insufficient') {
-      const missing = note.analysis.smartMissing || [];
-      tags += `<span class="note-status-tag tag-smart-insufficient" title="缺少: ${missing.join(', ')}">信息不全</span>`;
+    // SMART 标签（仅任务笔记展示，非任务笔记展示 SMART 无意义）
+    if (note.analysis.isTask) {
+      const smartLevel = note.analysis.smartLevel;
+      if (smartLevel === 'smart_full') {
+        tags += '<span class="note-status-tag tag-smart-full" title="SMART五要素齐全">SMART</span>';
+      } else if (smartLevel === 'smart_partial') {
+        const missing = note.analysis.smartMissing || [];
+        tags += `<span class="note-status-tag tag-smart-partial" title="缺少: ${missing.join(', ')}">待完善</span>`;
+      } else if (smartLevel === 'smart_insufficient') {
+        const missing = note.analysis.smartMissing || [];
+        tags += `<span class="note-status-tag tag-smart-insufficient" title="缺少: ${missing.join(', ')}">信息不全</span>`;
+      }
     }
     
     if (!status) {
@@ -13808,59 +15461,29 @@ ${JSON.stringify(reportData, null, 2)}`;
     return tags;
   },
 
-  getNoteCategoryLabel(category) {
-    const customCategories = this._customCategories || {};
-    if (customCategories[category]) {
-      return customCategories[category].label || category;
-    }
-    // 优先使用 i18n 翻译
-    const i18nKey = `notebook.category.${category}`;
-    const i18nText = window.i18n?.t(i18nKey);
-    if (i18nText && i18nText !== i18nKey) return i18nText;
-    // 回退硬编码
-    const defaultLabels = {
-      image: '🖼️ 图片',
-      voice: '🎤 语音数据',
-      meeting: '会议记录',
-      feedback: '问题反馈',
-      task: '待办任务',
-      idea: '想法创意',
-      general: '其他'
-    };
-    return defaultLabels[category] || category;
+  /** 生成 Laya 标签 HTML */
+  getLayaTag(note) {
+    if (!note.laya || !note.laya.category_choice) return '';
+    const cat = note.laya.category_choice;
+    const confidence = note.laya.category_confidence;
+    const pct = confidence ? Math.round(confidence * 100) + '%' : '';
+    return `<span class="note-status-tag tag-laya" title="Laya 分类: ${this.escapeHtml(cat)} (${pct})">🏷️ ${this.escapeHtml(cat)}</span>`;
   },
 
-  // 获取所有分类列表（合并默认 + 自定义）
-  getAllCategories() {
-    const i = window.i18n;
-    const defaults = [
-      { key: 'image', label: '🖼️ 图片' },
-      { key: 'voice', label: '🎤 语音数据' },
-      { key: 'meeting', label: i?.t('notebook.category.meeting') || '会议记录' },
-      { key: 'feedback', label: i?.t('notebook.category.feedback') || '问题反馈' },
-      { key: 'task', label: i?.t('notebook.category.task') || '待办任务' },
-      { key: 'idea', label: i?.t('notebook.category.idea') || '想法创意' },
-      { key: 'general', label: i?.t('notebook.category.general') || '其他' }
-    ];
+  getNoteCategoryLabel(category) {
     const customCategories = this._customCategories || {};
-    // 合并：默认分类可被自定义覆盖 label，自定义分类追加
-    const merged = {};
-    defaults.forEach(cat => {
-      merged[cat.key] = { key: cat.key, label: cat.label, isDefault: true };
-    });
-    Object.entries(customCategories).forEach(([key, val]) => {
-      if (merged[key]) {
-        // 覆盖默认分类的 label
-        merged[key].label = val.label;
-      } else {
-        merged[key] = { key, label: val.label, isDefault: false };
-      }
-    });
-    // 保持默认顺序在前，自定义在后
-    const result = [];
-    defaults.forEach(cat => { result.push(merged[cat.key]); });
-    Object.values(merged).filter(c => !c.isDefault).forEach(c => result.push(c));
-    return result;
+    if (window.NotebookCategories?.labelFor) {
+      return window.NotebookCategories.labelFor(category, customCategories, window.i18n);
+    }
+    return customCategories[category]?.label || category;
+  },
+
+  // 获取所有分类列表（Agent任务置顶，其余按名称排序）
+  getAllCategories() {
+    if (window.NotebookCategories?.all) {
+      return window.NotebookCategories.all(this._customCategories || {}, window.i18n);
+    }
+    return [];
   },
 
   // 加载自定义分类配置
@@ -13912,6 +15535,212 @@ ${JSON.stringify(reportData, null, 2)}`;
 
     // 重新绑定事件
     this.bindCategoryEvents();
+  },
+
+  /** 标签规范化：剔除系统标签、别名归一；无法识别的标签原样保留（进入「其他」组） */
+  _canonicalizeTag(raw) {
+    if (raw == null) return null;
+    const t = String(raw).trim().replace(/\s+/g, ' ');
+    if (!t || TAG_SYSTEM.has(t)) return null;
+    const key = t.toLowerCase();
+    if (TAG_ALIASES[key]) return TAG_ALIASES[key];
+    if (TAG_CANON_INDEX[key]) return TAG_CANON_INDEX[key];
+    return t;
+  },
+
+  /** 渲染侧边栏标签列表（分级分组 + 每组「展示更多」分页） */
+  async renderTagList() {
+    const tagListEl = document.getElementById('tagList');
+    if (!tagListEl) return;
+
+    const stats = await window.electronAPI.notebookGetStats();
+    if (!stats || stats.total === 0) {
+      tagListEl.innerHTML = '';
+      return;
+    }
+
+    const result = await window.electronAPI.notebookGetNotes('all');
+    const allNotes = result.notes || [];
+
+    // 1) 标签归一 + 计数 + 笔记→规范标签集合
+    const tagCounts = {};
+    const noteTagsMap = new Map();
+    allNotes.forEach(n => {
+      const set = new Set();
+      (n.tags || []).forEach(raw => {
+        const c = this._canonicalizeTag(raw);
+        if (c) set.add(c);
+      });
+      noteTagsMap.set(n.id, set);
+      set.forEach(c => { tagCounts[c] = (tagCounts[c] || 0) + 1; });
+    });
+
+    // 2) 按体系分组（组内按使用次数降序）
+    const groups = TAG_GROUPS.map(g => ({
+      id: g.id,
+      label: g.label,
+      tags: g.tags.filter(t => tagCounts[t])
+        .map(t => ({ t, n: tagCounts[t] }))
+        .sort((a, b) => b.n - a.n)
+    })).filter(g => g.tags.length > 0);
+
+    // 未归入体系的标签 → 「其他」
+    const knownTags = new Set();
+    TAG_GROUPS.forEach(g => g.tags.forEach(t => knownTags.add(t)));
+    const otherTags = Object.keys(tagCounts)
+      .filter(t => !knownTags.has(t))
+      .map(t => ({ t, n: tagCounts[t] }))
+      .sort((a, b) => b.n - a.n);
+    if (otherTags.length > 0) groups.push({ id: 'other', label: '其他', tags: otherTags });
+
+    // 角标：规范标签总数
+    const totalCanon = Object.keys(tagCounts).length;
+    const tagCount = document.getElementById('tagCount');
+    if (tagCount) {
+      if (totalCanon > 0) {
+        tagCount.textContent = totalCanon;
+        tagCount.style.display = 'inline';
+      } else {
+        tagCount.style.display = 'none';
+      }
+    }
+
+    if (totalCanon === 0) {
+      tagListEl.innerHTML = '<div class="tag-empty">暂无标签</div>';
+      return;
+    }
+
+    // 3) 生成 DOM：每组默认只显示前 TAG_COLLAPSED_LIMIT 条，其余折叠
+    const active = this._activeSidebarTag || '';
+    const chip = (o, extra) => `
+      <span class="tag-item${active === o.t ? ' active-tag' : ''}${extra ? ' tag-item-extra' : ''}"
+            data-tag="${this.escapeHtml(o.t)}" title="${this.escapeHtml(o.t)}">${this.escapeHtml(o.t)} <small>${o.n}</small></span>`;
+
+    let html = '';
+    groups.forEach(g => {
+      const shown = g.tags.slice(0, TAG_COLLAPSED_LIMIT);
+      const extra = g.tags.slice(TAG_COLLAPSED_LIMIT);
+      html += `
+        <div class="tag-group" data-group="${g.id}">
+          <div class="tag-group-title">${this.escapeHtml(g.label)}<span class="tag-group-count">${g.tags.length}</span></div>
+          <div class="tag-group-items">
+            ${shown.map(o => chip(o, false)).join('')}
+            ${extra.map(o => chip(o, true)).join('')}
+          </div>
+          ${extra.length > 0 ? `<button type="button" class="tag-more-btn">展开更多 ${extra.length} <span class="tag-more-arrow">⌄</span></button>` : ''}
+        </div>`;
+    });
+    // 清除标签筛选入口（仅有筛选时可见）
+    html += `<button type="button" class="tag-clear-btn${active ? ' visible' : ''}" id="tagClearBtn">✕ 清除标签筛选</button>`;
+    tagListEl.innerHTML = html;
+
+    // 4) 点击标签：未选中→筛选；再次点击同一标签→取消筛选（修复原 toggle 逻辑导致无法取消）
+    tagListEl.querySelectorAll('.tag-item').forEach(el => {
+      el.addEventListener('click', () => {
+        const tag = el.dataset.tag;
+        const wasActive = el.classList.contains('active-tag');
+        tagListEl.querySelectorAll('.tag-item').forEach(i => i.classList.remove('active-tag'));
+        if (!wasActive) {
+          el.classList.add('active-tag');
+          this._activeSidebarTag = tag;
+          this._noteAllNotes = allNotes.filter(n => (noteTagsMap.get(n.id) || new Set()).has(tag));
+        } else {
+          this._activeSidebarTag = null;
+          this._noteAllNotes = allNotes;
+        }
+        const clearBtn = tagListEl.querySelector('#tagClearBtn');
+        if (clearBtn) clearBtn.classList.toggle('visible', !wasActive);
+        this._noteDisplayLimit = this._notePageSize;
+        this._renderNoteChunk();
+        this._refreshPaginationFooter();
+      });
+    });
+
+    // 5) 每组「展开更多 / 收起」
+    tagListEl.querySelectorAll('.tag-more-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const groupEl = btn.closest('.tag-group');
+        const expanded = groupEl.classList.toggle('expanded');
+        const hiddenCount = groupEl.querySelectorAll('.tag-item-extra').length;
+        btn.innerHTML = expanded
+          ? `收起 <span class="tag-more-arrow">⌃</span>`
+          : `展开更多 ${hiddenCount} <span class="tag-more-arrow">⌄</span>`;
+      });
+    });
+
+    // 6) 显式清除筛选
+    const clearBtn = tagListEl.querySelector('#tagClearBtn');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        this._activeSidebarTag = null;
+        tagListEl.querySelectorAll('.active-tag').forEach(el => el.classList.remove('active-tag'));
+        clearBtn.classList.remove('visible');
+        this._noteAllNotes = allNotes;
+        this._noteDisplayLimit = this._notePageSize;
+        this._renderNoteChunk();
+        this._refreshPaginationFooter();
+      });
+    }
+  },
+
+  /** 切换笔记置顶 */
+  async togglePin(noteId) {
+    const result = await window.electronAPI.notebookGetNote(noteId);
+    if (!result.note) return;
+    const newPinned = !result.note.pinned;
+    await window.electronAPI.notebookUpdateNote(noteId, { pinned: newPinned });
+    this.showToast(newPinned ? '已置顶' : '已取消置顶');
+    this.loadNotes(this._noteCurrentCategory);
+  },
+
+  /** 加载并展示相关笔记 */
+  async showRelatedNotes(noteId) {
+    const preview = document.getElementById(`note-preview-${noteId}`);
+    if (!preview) return;
+    // 避免重复添加
+    if (preview.querySelector('.note-related-section')) return;
+
+    try {
+      const result = await window.electronAPI.notebookGetRelated(noteId, 3);
+      const related = result.notes || [];
+      if (related.length === 0) return;
+
+      const section = document.createElement('div');
+      section.className = 'note-related-section';
+      section.innerHTML = `
+        <div class="note-related-title">─────────── 相关笔记 ───────────</div>
+        ${related.map(r => {
+          const pct = r._relatedPercentage || 0;
+          const label = this.escapeHtml(r.title || r.content.substring(0, 50));
+          return `<a class="note-related-item" data-note-id="${r.id}"><span class="note-related-label">📝 ${label}</span><span class="note-related-pct">${pct}%</span></a>`;
+        }).join('')}
+      `;
+
+      // 插入到预览内容之后
+      const hint = preview.querySelector('.note-preview-hint');
+      if (hint) {
+        preview.insertBefore(section, hint);
+      } else {
+        preview.appendChild(section);
+      }
+
+      // 点击跳转到对应笔记
+      section.querySelectorAll('.note-related-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+          e.preventDefault();
+          // 滚动到目标笔记位置
+          const targetItem = document.querySelector(`.note-item[data-id="${el.dataset.noteId}"]`);
+          if (targetItem) {
+            targetItem.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            targetItem.style.transition = 'background 0.3s';
+            targetItem.style.background = 'var(--primary-light)';
+            setTimeout(() => { targetItem.style.background = ''; }, 1500);
+          }
+        });
+      });
+    } catch (e) {
+      console.warn('[App] Related notes error:', e);
+    }
   },
 
   // 绑定侧边栏分类事件（事件委托模式，避免重新渲染时重复绑定）
@@ -13985,6 +15814,12 @@ ${JSON.stringify(reportData, null, 2)}`;
   },
 
   async addNote() {
+    // 进入全屏多媒体笔记编辑器（参考音频知识视图），不再使用弹窗
+    if (window.NoteCompose) {
+      window.NoteCompose.openCreate();
+      return;
+    }
+    // 兜底：旧弹窗流程
     this._noteEditorMode = 'add';
     this._noteEditorTargetId = null;
     // 清空标题输入
@@ -13993,7 +15828,7 @@ ${JSON.stringify(reportData, null, 2)}`;
     this.showNoteEditorModal('新建笔记', '');
   },
   
-  showNoteEditorModal(title, content, noteTitle) {
+  showNoteEditorModal(title, content, noteTitle, renderMode) {
     document.getElementById('noteEditorTitle').textContent = title || '新建笔记';
     // 设置标题输入框
     const titleInput = document.getElementById('noteEditorTitleInput');
@@ -14011,9 +15846,26 @@ ${JSON.stringify(reportData, null, 2)}`;
         placeholder: '输入笔记内容，按 Tab 键 AI 续写 ✨',
         minHeight: 200,
         maxHeight: 500,
+        mode: renderMode || 'richtext',
+        onModeChange: (mode) => {
+          // 模式变化时保存到笔记
+          if (this._noteEditorTargetId) {
+            window.electronAPI.notebookUpdateNote(this._noteEditorTargetId, { renderMode: mode });
+          }
+        },
       });
       if (content) {
-        this._noteEditor.setText(content);
+        this._noteEditor.setHTML(content);
+        // 内容设置后自动检测模式（仅新建笔记时）
+        if (!renderMode || renderMode === 'richtext') {
+          const text = this._noteEditor.getText();
+          if (text.trim()) {
+            const detected = window.RichEditor.detectContentMode(text);
+            if (detected) {
+              this._noteEditor._switchMode(detected);
+            }
+          }
+        }
       }
     }
     
@@ -14048,11 +15900,18 @@ ${JSON.stringify(reportData, null, 2)}`;
       if (window.electronAPI) {
         if (this._noteEditorMode === 'add') {
           const category = this.autoClassifyNote(text);
+          // 检测内容类型推荐模式
+          let detectedMode = 'richtext';
+          if (window.RichEditor && window.RichEditor.detectContentMode) {
+            const d = window.RichEditor.detectContentMode(text);
+            if (d) detectedMode = d;
+          }
           const result = await window.electronAPI.notebookAddNote({
             content: text,
             title: noteTitle,
             htmlContent: html,
-            category: category
+            category: category,
+            renderMode: detectedMode
           });
           
           if (result.success) {
@@ -14222,6 +16081,10 @@ ${JSON.stringify(reportData, null, 2)}`;
       batchBar?.classList.add('hidden');
     }
 
+    // 合并至少需要 2 条
+    const mergeBtn = document.getElementById('batchMergeNotes');
+    if (mergeBtn) mergeBtn.disabled = selectedCount < 2;
+
     // 更新全选状态
     const totalCheckboxes = document.querySelectorAll('.note-checkbox').length;
     if (selectAllCb) {
@@ -14291,7 +16154,31 @@ ${JSON.stringify(reportData, null, 2)}`;
     }
   },
 
-  // 将选中的记事项发送给 ADP 小助手
+  // 将选中的笔记移入保险箱（复用保险箱移动弹窗，预选当前勾选）
+  async moveSelectedNotesToSafe() {
+    const selectedCheckboxes = document.querySelectorAll('.note-checkbox:checked');
+    if (selectedCheckboxes.length === 0) {
+      this.showToast('请先选择要移入保险箱的笔记', 'warning');
+      return;
+    }
+    const noteIds = Array.from(selectedCheckboxes).map(cb => cb.dataset.noteId);
+    try {
+      if (window.VaultView?.openNotebookMove) {
+        await window.VaultView.openNotebookMove(noteIds);
+      } else {
+        this.showToast('保险箱暂不可用', 'error');
+      }
+    } catch (e) {
+      console.error('[App] move to safe failed:', e);
+      this.showToast('移入保险箱出错', 'error');
+    }
+  },
+
+  /**
+   * 批量「发给小助手」：
+   * dsh Web 工作台不支持自动投递，改为复制笔记引用（memora://note/<id>）到剪贴板，
+   * 用户在 dsh 对话框 ⌘V 发送，dsh 经 MCP memora_get_note(id) 读取完整内容。
+   */
   async sendSelectedNotesToADP() {
     const selectedCheckboxes = document.querySelectorAll('.note-checkbox:checked');
     if (selectedCheckboxes.length === 0) {
@@ -14299,160 +16186,38 @@ ${JSON.stringify(reportData, null, 2)}`;
       return;
     }
 
-    // Step 1: 先记录选中的 noteId，再清除选中状态
-    const noteIds = Array.from(selectedCheckboxes).map(cb => cb.dataset.noteId);
-    console.log('[App] sendSelectedNotesToADP: selected', noteIds.length, 'notes');
+    // dsh 工作台不支持自动投递：收集笔记 id 后复制引用到剪贴板，
+    // 用户在 dsh 对话框 ⌘V 发送，dsh 经 MCP memora_get_note(id) 读取内容
+    const ids = [...new Set([...selectedCheckboxes]
+      .map(cb => cb.closest('.note-item')?.dataset.id)
+      .filter(Boolean))];
+
     selectedCheckboxes.forEach(cb => {
       cb.checked = false;
       cb.closest('.note-item')?.classList.remove('note-selected');
     });
     this.hideNotebookBatchBar();
 
-    // Step 2: 先异步收集笔记内容（在当前 notebook 视图下完成，避免异步问题）
-    const notesData = [];
-    for (const noteId of noteIds) {
-      try {
-        const result = await window.electronAPI.notebookGetNote(noteId);
-        if (result.note) {
-          notesData.push({
-            id: result.note.id,
-            title: result.note.title,
-            content: result.note.content,
-            category: result.note.category,
-            createdAt: result.note.createdAt
-          });
-        }
-      } catch (err) {
-        console.error('[App] Failed to get note:', noteId, err);
-      }
-    }
+    const clipText = [
+      '请通过 Memora MCP 的 memora_get_note 工具（参数为笔记 id）逐条读取下面的 Memora 记事项，理解内容后等我下一步指令（总结 / 分析 / 生成待办等）：',
+      ...ids.map(id => `- memora://note/${id}（id: ${id}）`),
+      '',
+      '读取完成后，请先用一句话列出各记事项的标题。',
+    ].join('\n');
 
-    if (notesData.length === 0) {
-      this.showToast('获取笔记内容失败', 'error');
+    try {
+      await window.electronAPI.writeClipboardText(clipText);
+    } catch (e) {
+      console.warn('[Notebook] writeClipboardText failed:', e);
+      this.showToast('复制失败，请重试', 'error');
       return;
     }
 
-    // Step 3: 构建合并文本
-    const combinedText = notesData.map(n => `## ${n.title}\n${n.content}`).join('\n\n---\n\n');
-    const totalLength = combinedText.length;
-
-    // Step 4: 准备好输入数据（短文本内容 or MD 文件附件）
-    let inputText = '';
-    if (totalLength <= 500) {
-      inputText = `请帮我总结分析以下笔记内容：\n\n${combinedText}`;
-    } else {
-      const now = new Date();
-      const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
-      const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, '');
-      const fileName = `笔记汇总_${dateStr}_${timeStr}.md`;
-      const mdContent = `# 笔记汇总\n\n> 生成时间：${now.toLocaleString('zh-CN')}\n> 来源：${notesData.length} 条记事项\n\n---\n\n${combinedText}`;
-      const blob = new Blob([mdContent], { type: 'text/markdown' });
-      const file = new File([blob], fileName, { type: 'text/markdown' });
-      this._chatAttachments.push({
-        name: fileName,
-        size: blob.size,
-        mimeType: 'text/markdown',
-        type: 'text',
-        file: file
-      });
-      inputText = `请帮我总结分析附件中的 ${notesData.length} 条笔记内容`;
-    }
-
-    // Step 5: 强制切换到 AI 助手视图（核心：同步、防御性操作）
-    console.log('[App] sendSelectedNotesToADP: switching to AI assistant view');
-    try {
-      // 5a. 隐藏所有主视图（包括 aiAssistantView，先统一隐藏再单独显示）
-      const allViewIds = ['calendarView', 'notebookView', 'knowledgeView', 'documentsView', 'insightView', 'aiAssistantView'];
-      allViewIds.forEach(id => {
-        const el = document.getElementById(id);
-        if (el) {
-          el.classList.add('hidden');
-          el.setAttribute('data-was-shown', 'false');
-        }
-      });
-
-      // 5b. 显示 AI 助手视图
-      const aiView = document.getElementById('aiAssistantView');
-      if (aiView) {
-        aiView.classList.remove('hidden');
-        aiView.setAttribute('data-was-shown', 'true');
-      } else {
-        console.error('[App] sendSelectedNotesToADP: aiAssistantView element NOT FOUND');
-        this.showToast('找不到 AI 助手页面', 'error');
-        return;
-      }
-
-      // 5c. 验证：确认只有 aiAssistantView 可见
-      const visibleViews = allViewIds.filter(id => {
-        const el = document.getElementById(id);
-        return el && !el.classList.contains('hidden');
-      });
-      console.log('[App] sendSelectedNotesToADP: visible views after switch:', visibleViews);
-      if (visibleViews.length !== 1 || visibleViews[0] !== 'aiAssistantView') {
-        console.error('[App] sendSelectedNotesToADP: UNEXPECTED visible views!', visibleViews);
-      }
-
-      // 5d. 更新 view-tab 状态（无 active tab 对应 AI 助手）
-      document.querySelectorAll('.view-tab').forEach(t => t.classList.remove('active'));
-
-      // 5e. 隐藏日期导航栏
-      const dateNav = document.querySelector('.date-navigator');
-      if (dateNav) dateNav.style.display = 'none';
-
-      // 5f. 更新 AI 模式切换按钮
-      this._updateAIModeToggle();
-
-      // 5g. 初始化功能卡片
-      this._initFeatureCards();
-
-      // 5h. 设置全局标记，防止其他代码切回视图
-      this._forceAIView = true;
-
-      // 5i. 延迟二次验证（检查是否被其他代码覆盖）
-      setTimeout(() => {
-        const aiViewCheck = document.getElementById('aiAssistantView');
-        const notebookViewCheck = document.getElementById('notebookView');
-        const aiHidden = aiViewCheck?.classList.contains('hidden');
-        const nbHidden = notebookViewCheck?.classList.contains('hidden');
-        const aiRect = aiViewCheck?.getBoundingClientRect();
-        const nbRect = notebookViewCheck?.getBoundingClientRect();
-        console.log('[App] sendSelectedNotesToADP: 500ms check - aiAssistantView.hidden=', aiHidden,
-          'offsetH=', aiViewCheck?.offsetHeight, 'rect=', JSON.stringify({w: aiRect?.width, h: aiRect?.height, t: aiRect?.top, l: aiRect?.left}),
-          '| notebookView.hidden=', nbHidden,
-          'offsetH=', notebookViewCheck?.offsetHeight, 'rect=', JSON.stringify({w: nbRect?.width, h: nbRect?.height}));
-        if (aiHidden || !nbHidden) {
-          console.warn('[App] sendSelectedNotesToADP: view was overridden! Re-applying...');
-          // 强制恢复
-          allViewIds.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.classList.add('hidden');
-          });
-          if (aiViewCheck) aiViewCheck.classList.remove('hidden');
-        }
-        this._forceAIView = false;
-      }, 500);
-    } catch (viewErr) {
-      console.error('[App] sendSelectedNotesToADP: view switch error:', viewErr);
-    }
-
-    // Step 6: 填充输入框和附件（视图已切换完成）
-    try {
-      const input = document.getElementById('aiChatInput');
-      if (input) {
-        input.value = inputText;
-        setTimeout(() => input.focus(), 200);
-      }
-
-      // 如果有附件，渲染附件区域
-      if (this._chatAttachments.length > 0) {
-        this.renderChatAttachments();
-      }
-
-      this.showToast(`已准备 ${notesData.length} 条笔记，可编辑后发送`, 'success');
-    } catch (fillErr) {
-      console.error('[App] sendSelectedNotesToADP: fill input error:', fillErr);
-      this.showToast('内容准备出错，请手动输入', 'error');
-    }
+    this.showAIAssistantView();
+    const tpl = this._dshT
+      ? this._dshT('dsh.web.notesCopied', '已复制 {n} 条记事项引用，请到 dsh 输入框按 ⌘V 发送')
+      : '已复制 {n} 条记事项引用，请到 dsh 输入框按 ⌘V 发送';
+    this.showToast(String(tpl).replace('{n}', String(ids.length)), 'success');
   },
 
   // 记录分类反馈（拖拽/点击改分类时自动调用）
@@ -14582,143 +16347,6 @@ ${JSON.stringify(reportData, null, 2)}`;
     }
   },
   
-  // 拖拽合并两个记事项（直接合并 + 撤销）
-  async mergeNotes(sourceId, targetId) {
-    if (!window.electronAPI || sourceId === targetId) return;
-    try {
-      const [srcResult, tgtResult] = await Promise.all([
-        window.electronAPI.notebookGetNote(sourceId),
-        window.electronAPI.notebookGetNote(targetId),
-      ]);
-      const srcNote = srcResult?.note;
-      const tgtNote = tgtResult?.note;
-      if (!srcNote || !tgtNote) {
-        this.showToast('合并失败：未找到记事项', 'error');
-        return;
-      }
-
-      const srcTitle = srcNote.title || '无标题';
-      const tgtTitle = tgtNote.title || '无标题';
-
-      // 备份原始数据（用于撤销）
-      const backup = {
-        sourceNote: { ...srcNote },
-        targetNote: { ...tgtNote },
-      };
-
-      // 直接合并（无确认弹窗）
-      const mergedContent = tgtNote.content + '\n\n---\n\n' + srcNote.content;
-      let mergedHtml = tgtNote.htmlContent || '';
-      if (srcNote.htmlContent) {
-        mergedHtml += (mergedHtml ? '<hr style="border:none;border-top:1px solid var(--border-light);margin:16px 0;">' : '') + srcNote.htmlContent;
-      }
-      const mergedTags = [...new Set([...(tgtNote.tags || []), ...(srcNote.tags || [])])];
-      const updates = {
-        content: mergedContent,
-        htmlContent: mergedHtml || null,
-        tags: mergedTags,
-      };
-
-      const updateResult = await window.electronAPI.notebookUpdateNote(targetId, updates);
-      if (!updateResult?.success) {
-        this.showToast('合并失败', 'error');
-        return;
-      }
-      await window.electronAPI.notebookDeleteNote(sourceId, 'merged into ' + targetId);
-
-      // 刷新列表
-      const activeCat = document.querySelector('.category-item.active')?.dataset.category || 'all';
-      this.loadNotes(activeCat);
-
-      // 显示带撤销按钮的 Toast
-      this._showMergeUndoToast(srcTitle, tgtTitle, backup);
-    } catch (err) {
-      console.error('合并记事项失败:', err);
-      this.showToast('合并失败', 'error');
-    }
-  },
-
-  /**
-   * 显示合并成功的撤销 Toast
-   */
-  _showMergeUndoToast(srcTitle, tgtTitle, backup) {
-    // 移除已有的撤销 toast
-    document.getElementById('mergeUndoToast')?.remove();
-
-    const toast = document.createElement('div');
-    toast.id = 'mergeUndoToast';
-    toast.className = 'merge-undo-toast';
-    toast.innerHTML = `
-      <span class="merge-undo-text">✅ 已合并「${this.escapeHtml(srcTitle)}」到「${this.escapeHtml(tgtTitle)}」</span>
-      <button class="merge-undo-btn" id="mergeUndoBtn">撤销</button>
-    `;
-    document.body.appendChild(toast);
-
-    // 自动消失（10秒）
-    const autoHide = setTimeout(() => toast.remove(), 10000);
-
-    // 撤销按钮
-    toast.querySelector('#mergeUndoBtn')?.addEventListener('click', async () => {
-      clearTimeout(autoHide);
-      toast.remove();
-      await this._undoMerge(backup);
-    });
-  },
-
-  /**
-   * 撤销合并
-   */
-  async _undoMerge(backup) {
-    try {
-      // 恢复目标笔记原始内容
-      await window.electronAPI.notebookUpdateNote(backup.targetNote.id, {
-        content: backup.targetNote.content,
-        htmlContent: backup.targetNote.htmlContent || null,
-        tags: backup.targetNote.tags || [],
-      });
-      // 重新创建来源笔记（恢复删除）
-      await window.electronAPI.notebookAddNote(backup.sourceNote);
-      this.showToast('已撤销合并');
-      const activeCat = document.querySelector('.category-item.active')?.dataset.category || 'all';
-      this.loadNotes(activeCat);
-    } catch (e) {
-      console.error('撤销合并失败:', e);
-      this.showToast('撤销失败: ' + e.message, 'error');
-    }
-  },
-
-  // 合并确认弹窗
-  _showMergeConfirmDialog(srcTitle, tgtTitle) {
-    return new Promise((resolve) => {
-      const overlay = document.createElement('div');
-      overlay.className = 'modal-overlay';
-      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.4);z-index:10000;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);';
-      const dialog = document.createElement('div');
-      dialog.style.cssText = 'background:var(--bg-primary);border-radius:16px;padding:28px;max-width:420px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,0.3);';
-      dialog.innerHTML = `
-        <h3 style="margin:0 0 16px;font-size:17px;font-weight:600;color:var(--text-primary);">合并记事项</h3>
-        <p style="margin:0 0 8px;font-size:14px;color:var(--text-secondary);line-height:1.6;">
-          将 <strong style="color:var(--text-primary);">${this.escapeHtml(srcTitle)}</strong> 的内容合并到 <strong style="color:var(--text-primary);">${this.escapeHtml(tgtTitle)}</strong> 中？
-        </p>
-        <p style="margin:0 0 20px;font-size:12px;color:var(--text-tertiary);">来源记事项合并后将被删除，内容以分隔线连接。</p>
-        <div style="display:flex;gap:10px;justify-content:flex-end;">
-          <button id="mergeCancelBtn" style="padding:8px 20px;border-radius:10px;border:1px solid var(--border-light);background:var(--bg-primary);color:var(--text-secondary);cursor:pointer;font-size:14px;font-weight:500;transition:all 0.15s;">取消</button>
-          <button id="mergeConfirmBtn" style="padding:8px 20px;border-radius:10px;border:none;background:var(--primary-color);color:#fff;cursor:pointer;font-size:14px;font-weight:500;transition:all 0.15s;">合并</button>
-        </div>
-      `;
-      overlay.appendChild(dialog);
-      document.body.appendChild(overlay);
-
-      const close = (result) => {
-        overlay.remove();
-        resolve(result);
-      };
-      dialog.querySelector('#mergeConfirmBtn').onclick = () => close(true);
-      dialog.querySelector('#mergeCancelBtn').onclick = () => close(false);
-      overlay.onclick = (e) => { if (e.target === overlay) close(false); };
-    });
-  },
-
   async copyNoteFromPreview(noteId) {
     if (window.electronAPI) {
       const result = await window.electronAPI.notebookGetNote(noteId);
@@ -14729,7 +16357,31 @@ ${JSON.stringify(reportData, null, 2)}`;
     }
   },
   
+  /**
+   * 列表预览是否有可点击的文字内容。
+   * NoteCompose 保存富文本时会把内联图片的 base64 src 剥离（只留 data-attachment-id），
+   * 列表预览里看不到图也没有文字，展开后没有任何可点击区域，用户会误以为「无法点击编辑」。
+   * 这类笔记直接在单击时进入编辑器。
+   */
+  _notePreviewHasNoText(note) {
+    if (!note || note.category === 'image' || note.imagePath) return false;
+    if (note.content && note.content.trim()) return false;
+    const html = (note.htmlContent || '').trim();
+    if (!html) return true;
+    const text = html
+      .replace(/<img\b[^>]*>/gi, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .trim();
+    return text.length === 0;
+  },
+
   enterEditMode(noteId) {
+    // 统一进入全屏多媒体笔记编辑器
+    if (window.NoteCompose) {
+      window.NoteCompose.openEditor(noteId);
+      return;
+    }
     const previewContent = document.querySelector(`.note-preview-content[data-note-id="${noteId}"]`);
     if (!previewContent) return;
 
@@ -14766,12 +16418,28 @@ ${JSON.stringify(reportData, null, 2)}`;
     editorWrapper.dataset.noteId = noteId;
     previewContainer.insertBefore(editorWrapper, previewContent);
 
-    // 初始化富文本编辑器
+    // 初始化富文本编辑器（v3.3 增强版：全工具栏 + 自动保存 + 状态栏 + 渲染模式）
     const editor = new window.RichEditor(editorWrapper, {
       placeholder: '编辑笔记内容...',
-      minHeight: 100,
-      maxHeight: 350,
+      minHeight: 120,
+      maxHeight: 400,
       compact: true,
+      showStatusBar: true,
+      toolbarItems: ['undo', '|', 'bold', 'italic', 'underline', 'strike', '|',
+        'heading', 'color', 'highlight', '|', 'code', 'blockquote', 'hr', 'table',
+        'unorderedList', 'orderedList', '|', 'link', 'clearFormat'],
+      onAutoSave: (html) => {
+        // 自动保存：将最新内容同步到笔记
+        const text = editor.getText();
+        const newTitle = titleInput.value.trim() || this.extractNoteTitle(text);
+        this.updateNoteContent(noteId, text, html, newTitle);
+        if (titleEl) titleEl.textContent = newTitle;
+      },
+      onChange: (html, text) => {
+        // 每次内容变化同步标题
+        const newTitle = titleInput.value.trim() || this.extractNoteTitle(text);
+        if (titleEl) titleEl.textContent = newTitle;
+      }
     });
 
     // 设置内容（优先使用 innerHTML，保留富文本格式）
@@ -14781,53 +16449,121 @@ ${JSON.stringify(reportData, null, 2)}`;
       editor.setText(originalText);
     }
 
-    // 添加操作按钮
-    const actionBar = document.createElement('div');
-    actionBar.className = 'note-edit-actions';
-    actionBar.innerHTML = `
-      <button class="btn primary small note-edit-save" style="margin:4px;">保存 (Ctrl+Enter)</button>
-      <button class="btn secondary small note-edit-cancel" style="margin:4px;">取消 (Esc)</button>
-    `;
-    previewContainer.insertBefore(actionBar, editorWrapper.nextSibling);
-
     editor.focus();
 
-    const finishEdit = (save) => {
-      if (save) {
-        const html = editor.getHTML();
-        const text = editor.getText();
-        const newTitle = titleInput.value.trim() || this.extractNoteTitle(text);
-        // 保存富文本内容和标题
-        this.updateNoteContent(noteId, text, html, newTitle);
-        // 同步更新列表中的标题显示
-        if (titleEl) titleEl.textContent = newTitle;
-      }
-      // 恢复原始显示
+    // --- 标签编辑区域 ---
+    // 获取当前笔记标签
+    let currentTags = [];
+    (async () => {
+      const nr = await window.electronAPI.notebookGetNote(noteId);
+      if (nr.note) currentTags = nr.note.tags || [];
+      renderTagSection();
+    })();
+
+    // 获取所有已有标签用于自动补全（异步加载，不阻塞编辑区初始化）
+    let allExistingTags = [];
+    (async () => {
+      const allTagResult = await window.electronAPI.notebookGetNotes('all');
+      const allNotesForTags = allTagResult.notes || [];
+      const existingTagsSet = new Set();
+      allNotesForTags.forEach(n => (n.tags || []).forEach(t => existingTagsSet.add(t)));
+      allExistingTags = Array.from(existingTagsSet).sort();
+      // 标签补全列表就绪后，若标签区已渲染则刷新一次
+      if (typeof renderTagSection === 'function') renderTagSection();
+    })();
+
+    const tagRow = document.createElement('div');
+    tagRow.className = 'note-inline-tags';
+    const renderTagSection = () => {
+      tagRow.innerHTML = `
+        <span class="note-inline-tags-label">🏷️</span>
+        ${currentTags.map(t => `<span class="note-tag-chip" style="cursor:pointer" data-tag="${this.escapeHtml(t)}">${this.escapeHtml(t)} ✕</span>`).join('')}
+        <input type="text" class="note-inline-tag-input" placeholder="添加标签..." list="tag-suggest-${noteId}">
+        <datalist id="tag-suggest-${noteId}">${allExistingTags.map(t => `<option value="${this.escapeHtml(t)}">`).join('')}</datalist>
+      `;
+
+      // 点击标签删除
+      tagRow.querySelectorAll('.note-tag-chip[data-tag]').forEach(el => {
+        el.addEventListener('click', () => {
+          const tag = el.dataset.tag;
+          currentTags = currentTags.filter(t => t !== tag);
+          renderTagSection();
+          // 自动保存标签
+          window.electronAPI.notebookUpdateNote(noteId, { tags: currentTags });
+        });
+      });
+
+      // 输入标签
+      const input = tagRow.querySelector('.note-inline-tag-input');
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ',') {
+          e.preventDefault();
+          const tag = input.value.trim();
+          if (tag && !currentTags.includes(tag)) {
+            currentTags.push(tag);
+            input.value = '';
+            renderTagSection();
+            // 自动保存标签
+            window.electronAPI.notebookUpdateNote(noteId, { tags: currentTags });
+          }
+        }
+        if (e.key === 'Backspace' && input.value === '' && currentTags.length > 0) {
+          currentTags.pop();
+          renderTagSection();
+          window.electronAPI.notebookUpdateNote(noteId, { tags: currentTags });
+        }
+      });
+      input.addEventListener('blur', () => {
+        const tag = input.value.trim();
+        if (tag && !currentTags.includes(tag)) {
+          currentTags.push(tag);
+          input.value = '';
+          renderTagSection();
+          window.electronAPI.notebookUpdateNote(noteId, { tags: currentTags });
+        }
+      });
+    };
+    renderTagSection();
+    previewContainer.insertBefore(tagRow, previewContent);
+
+    // 关闭编辑器并自动保存
+    const closeEditor = () => {
+      const html = editor.getHTML();
+      const text = editor.getText();
+      const newTitle = titleInput.value.trim() || this.extractNoteTitle(text);
+      // 最后一次保存（含标签）
+      this.updateNoteContent(noteId, text, html, newTitle);
+      window.electronAPI.notebookUpdateNote(noteId, { tags: currentTags });
+      if (titleEl) titleEl.textContent = newTitle;
+      // 清理
       editor.destroy();
       editorWrapper.remove();
       titleInput.remove();
-      actionBar.remove();
+      tagRow.remove();
       previewContent.style.display = '';
-      if (save) {
-        // 刷新笔记列表显示更新后的内容
-        this.loadNotes();
-      }
+      this.loadNotes();
     };
 
-    actionBar.querySelector('.note-edit-save').addEventListener('click', () => finishEdit(true));
-    actionBar.querySelector('.note-edit-cancel').addEventListener('click', () => finishEdit(false));
-
-    // 键盘快捷键
+    // Esc 关闭且自动保存（已有自动保存，最后一次保底）
     const handleKeydown = (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      if (e.key === 'Escape') {
         e.preventDefault();
-        finishEdit(true);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        finishEdit(false);
+        closeEditor();
       }
     };
     editorWrapper.addEventListener('keydown', handleKeydown);
+
+    // 编辑器失焦时保存（点击外部区域）
+    const handleBlur = (e) => {
+      // 延迟检查，避免点击编辑器内部控件误触发
+      setTimeout(() => {
+        if (!editorWrapper.contains(document.activeElement) && document.activeElement !== titleInput) {
+          closeEditor();
+        }
+      }, 200);
+    };
+    // 注：blur 需要小心处理，不然点击工具栏展开项时会误关
+    // 暂时只用 Esc 关闭
   },
   
   async updateNoteContent(noteId, newContent, htmlContent, title) {
@@ -15081,6 +16817,7 @@ ${JSON.stringify(reportData, null, 2)}`;
               <span class="note-date">${new Date(note.createdAt).toLocaleString()}</span>
               ${note.analyzed ? '<span class="note-analyzed">已分析</span>' : ''}
               ${this.getAnalysisStatusTag(note)}
+          ${this.getLayaTag(note)}
               <div class="note-actions">
                 <button class="note-btn note-btn-edit" data-action="edit" title="编辑笔记">✏️</button>
                 <button class="note-btn note-btn-download" data-action="download" title="下载为 Markdown">📥</button>
@@ -15766,13 +17503,14 @@ ${JSON.stringify(reportData, null, 2)}`;
   showTaskModal(task = null) {
     console.log('[App] showTaskModal called with:', task);
     this.editingTask = task;
-    
-    const modal = document.getElementById('taskModal');
-    const modalContent = modal?.querySelector('.modal-content');
-    if (modalContent) {
-      modalContent.style.width = '70%';
-      modalContent.style.maxWidth = '900px';
-    }
+
+    // 记住进入编辑前的视图，取消/保存后返回（compose 自身不作为返回目标）
+    this._viewBeforeCompose = (this._currentViewName && this._currentViewName !== 'compose')
+      ? this._currentViewName
+      : (this._viewBeforeCompose || 'calendar');
+    // 若从音频知识视图进入，记录要返回的音频笔记 id
+    this._composeReturnAudioId = (this._currentViewName === 'audio') ? (this._akNoteId || null) : null;
+
     const titleInput = document.getElementById('taskTitle');
     const descInput = document.getElementById('taskDesc');
     const dueInput = document.getElementById('taskDue');
@@ -15864,13 +17602,513 @@ ${JSON.stringify(reportData, null, 2)}`;
     // 触发周期性选项显隐
     this._updateRecurrenceUI();
     
-    modal.classList.remove('hidden');
+    this._showTaskCompose();
     titleInput.focus();
   },
 
+  /** 在主内容区显示任务编辑视图（替代弹窗） */
+  _showTaskCompose() {
+    ['calendarView','notebookView','knowledgeView','documentsView','insightView','aiAssistantView','audioKnowledgeView','vaultView','doclibView']
+      .forEach(id => document.getElementById(id)?.classList.add('hidden'));
+    // 若从音频知识视图进入，暂停其播放
+    document.getElementById('akAudio')?.pause();
+    document.getElementById('taskComposeView')?.classList.remove('hidden');
+    // 编辑态不属于顶部任一标签，清除标签高亮
+    document.querySelectorAll('.view-tab').forEach(t => t.classList.remove('active'));
+    // 隐藏日期导航栏
+    const dateNav = document.querySelector('.date-navigator');
+    if (dateNav) dateNav.style.display = 'none';
+    this._setCurrentViewName('compose');
+  },
+
+  /** 隐藏任务编辑视图并返回进入前的视图 */
+  _hideTaskCompose() {
+    document.getElementById('taskComposeView')?.classList.add('hidden');
+    const back = this._viewBeforeCompose || 'calendar';
+    if (back === 'audio') {
+      const id = this._composeReturnAudioId;
+      if (id) { this.openAudioKnowledge(id); return; }
+    }
+    if (back === 'ai') {
+      this.showAIAssistantView();
+      return;
+    }
+    const known = ['calendar','notebook','knowledge','documents','insight'];
+    const target = known.includes(back) ? back : 'calendar';
+    const tab = document.querySelector(`.view-tab[data-view="${target}"]`);
+    if (tab) tab.click();
+    else Calendar.showCalendarView();
+  },
+
+  /* ================= 音频知识阅读视图 ================= */
+  async openAudioKnowledge(noteId) {
+    if (!window.electronAPI) return;
+    // 新版语音工作台优先接管（双栏 / 章节 / 搜索 / 编辑 / 导出 / 波形）
+    if (window.AudioWorkspace?.open) return window.AudioWorkspace.open(noteId);
+    const result = await window.electronAPI.notebookGetNote(noteId);
+    const note = result.note;
+    if (!note) return;
+    this._akNote = note;
+    this._akNoteId = noteId;
+    // ASR 逐句时间戳（旁车文件，不在记事本正文中）；供点击句子精确播放
+    this._akAsrUtterances = [];
+    if (note.audioPath && window.electronAPI?.audioSegmentsGet) {
+      try {
+        const seg = await window.electronAPI.audioSegmentsGet(note.audioPath);
+        if (Array.isArray(seg?.utterances)) this._akAsrUtterances = seg.utterances;
+      } catch (e) { console.warn('[AudioKnowledge] load segments failed:', e.message); }
+    }
+    // 若该录音由追加产生，记录父音频，便于“返回”回到父音频的追加列表
+    this._akParentAudioId = note.parentAudioId || null;
+
+    // 记住进入前视图，便于返回
+    this._viewBeforeAudio = (this._currentViewName && this._currentViewName !== 'audio')
+      ? this._currentViewName : 'notebook';
+
+    // 标题区
+    document.getElementById('akTitle').textContent = note.title || '未命名音频知识';
+    document.getElementById('akCreatedAt').textContent =
+      '创建时间 ' + new Date(note.createdAt).toLocaleString('zh-CN', { hour12: false });
+
+    // 标签栏：保留“+”，重建其余胶囊
+    const tagsBox = document.getElementById('akTags');
+    tagsBox.querySelectorAll('.ak-tag:not(.ak-tag-add)').forEach(el => el.remove());
+    const addBtn = document.getElementById('akTagAdd');
+    const mkTag = (label) => {
+      const b = document.createElement('button');
+      b.className = 'ak-tag'; b.textContent = label;
+      b.addEventListener('click', () => b.classList.toggle('active'));
+      tagsBox.insertBefore(b, addBtn);
+    };
+    mkTag('录音笔记');
+    (note.tags || []).forEach(t => t && mkTag(t));
+
+    // 转录原文（按句切分）
+    this._akRenderTranscript(note.content || '');
+
+    // 正文快速编辑区：与记事项正文同步，默认 3 行高，点击展开为 10 行
+    try { window.AKAudioExtras?.loadNote?.(note); } catch (_) {}
+
+    // 录音摘要总结
+    this._akRenderSummary(note);
+
+    // 已追加的录音列表（等待渲染完成，确保打开时列表可见）
+    await this._akRenderAppendList(note);
+
+    // 重置音频与播放器
+    const audio = document.getElementById('akAudio');
+    audio.pause();
+    this._akHasAudio = false;
+    // 时长状态：先用笔记记录的时长兜底，加载元数据后更新为真实时长
+    this._akDuration = (note.audioDuration > 0) ? note.audioDuration : 0;
+    this._akDurProbed = false;
+    if (note.audioPath) {
+      try { audio.src = await this._akToFileUrl(note.audioPath); this._akHasAudio = true; }
+      catch { audio.removeAttribute('src'); }
+    } else { audio.removeAttribute('src'); }
+    this._akSpeed = 1;
+    document.getElementById('akBtnSpeed').textContent = '1.0x';
+    this._akSetPlayingUI(false);
+    this._akSetProgress(0, this._akDuration || (this._akHasAudio ? NaN : 599));
+    document.getElementById('akCurTime').textContent = '00:00:00';
+    document.getElementById('akTotTime').textContent = this._akDuration
+      ? this._akFmt(this._akDuration) : (this._akHasAudio ? '00:00:00' : '00:09:59');
+
+    // Tab 复位
+    this._akSwitchTab('transcript');
+
+    this._showAudioKnowledge();
+    const scroll = document.getElementById('akScroll');
+    scroll.scrollTop = 0;
+    this._akInitReadObserver();
+  },
+
+  _akRenderTranscript(content) {
+    const box = document.getElementById('akTranscript');
+    const raw = content || '';
+    // 忠实原文：仅按句末标点/换行切分，不压缩、不改写任何字符
+    let segs;
+    try {
+      segs = raw.split(/(?<=[。！？!?])|[\r\n]+/)
+        .map(s => s.trim())
+        .filter(s => s.length > 0);
+    } catch (_) {
+      // 旧环境不支持后顾断言时，按非断句字符匹配（保留标点）
+      const parts = raw.match(/[^。！？!?\r\n]+[。！？!?]?/g);
+      segs = parts ? parts.map(s => s.trim()).filter(Boolean) : [];
+    }
+    if (!segs.length) {
+      box.innerHTML = '<p>暂无录音转写内容。</p>';
+    } else {
+      box.innerHTML = segs.map(s => `<p>${this.escapeHtml(s)}</p>`).join('');
+    }
+    document.getElementById('akTranscriptHint').style.display = segs.length ? 'block' : 'none';
+  },
+
+  _akRenderSummary(note) {
+    const body = document.getElementById('akSummaryBody');
+    document.getElementById('akSummaryStatus').textContent = '';
+    if (note.aiSummaryStruct && typeof note.aiSummaryStruct === 'object') {
+      body.innerHTML = this._akStructuredHtml(note.aiSummaryStruct);
+      return;
+    }
+    // 兼容旧字段
+    const cards = [];
+    const summary = note.aiSummary || note.analysis?.summary;
+    if (summary) {
+      cards.push(`<div class="ak-summary-card"><h5>📝 录音总结</h5><p>${this.escapeHtml(summary)}</p></div>`);
+    }
+    if (note.analysis?.keyPoints?.length) {
+      cards.push(`<div class="ak-summary-card"><h5>🔑 关键点</h5><p>${note.analysis.keyPoints.map(k => this.escapeHtml(k)).join('<br>')}</p></div>`);
+    }
+    if (!cards.length) {
+      cards.push('<div class="ak-summary-card"><h5>📝 暂无摘要总结</h5><p>切换到本页后，将由大模型自动识别场景并生成结构化摘要。</p></div>');
+    }
+    body.innerHTML = cards.join('');
+  },
+
+  _akListBlock(icon, title, items, emptyText) {
+    const list = (items || []).filter(x => x !== null && x !== undefined && String(x).trim());
+    if (!list.length) return '';
+    return `<div class="ak-sum-block">
+      <h5>${icon} ${this.escapeHtml(title)}</h5>
+      <ul>${list.map(x => `<li>${this.escapeHtml(String(x).trim())}</li>`).join('')}</ul>
+    </div>`;
+  },
+
+  _akStructuredHtml(data) {
+    const blocks = [];
+    if (data.templateName) {
+      blocks.push(`<div class="ak-sum-tplbadge">🗂️ ${this.escapeHtml(data.templateName)}</div>`);
+    }
+    blocks.push(this._akListBlock('💡', '核心观点', data.coreViewpoints));
+
+    const todos = (data.todos || []).filter(t => t && (t.task || String(t).trim()));
+    if (todos.length) {
+      blocks.push(`<div class="ak-sum-block">
+        <h5>✅ 待办事项</h5>
+        <ul class="ak-sum-todos">${todos.map(t => {
+          const o = typeof t === 'string' ? { task: t } : t;
+          const meta = [o.owner, o.due].filter(x => x && String(x).trim())
+            .map(x => this.escapeHtml(String(x).trim())).join(' · ');
+          return `<li><span class="ak-sum-task">${this.escapeHtml(String(o.task || '').trim())}</span>${meta ? `<span class="ak-sum-meta">${meta}</span>` : ''}</li>`;
+        }).join('')}</ul>
+      </div>`);
+    }
+
+    blocks.push(this._akListBlock('🤝', '达成一致', data.agreements));
+    blocks.push(this._akListBlock('⚠️', '未达成一致 / 分歧', data.disagreements));
+
+    (data.sections || []).forEach(sec => {
+      if (!sec || !sec.heading) return;
+      blocks.push(this._akListBlock('📌', sec.heading, sec.items));
+    });
+
+    const html = blocks.filter(Boolean).join('');
+    return html || '<div class="ak-summary-card"><h5>📝 暂无摘要总结</h5><p>未从录音中识别出可总结的内容。</p></div>';
+  },
+
+  // 打开摘要页时：已有结果直接展示，否则在开关开启时自动生成
+  async _akMaybeGenerateSummary() {
+    const note = this._akNote;
+    if (!note) return;
+    if (note.aiSummaryStruct && typeof note.aiSummaryStruct === 'object') {
+      this._akRenderSummary(note);
+      return;
+    }
+    // 读取配置判断开关
+    let enabled = true;
+    try {
+      const cfg = await window.electronAPI.recsummaryGetConfig();
+      enabled = cfg.enabled !== false;
+    } catch (_) {}
+    if (!enabled) {
+      document.getElementById('akSummaryBody').innerHTML =
+        '<div class="ak-summary-card"><h5>📝 摘要总结已关闭</h5><p>可在「设置 → 向量库 → 录音摘要总结」中开启。</p></div>';
+      return;
+    }
+    this._akGenerateSummary(false);
+  },
+
+  async _akGenerateSummary(force) {
+    const statusEl = document.getElementById('akSummaryStatus');
+    const btn = document.getElementById('akSummaryGenBtn');
+    const body = document.getElementById('akSummaryBody');
+    if (this._akSummarizing) return;
+    const note = this._akNote;
+    if (!note) return;
+
+    this._akSummarizing = true;
+    if (btn) { btn.disabled = true; }
+    statusEl.textContent = force ? '正在重新生成摘要...' : 'AI 正在分析录音内容...';
+    statusEl.style.color = 'var(--text-tertiary)';
+
+    try {
+      const transcript = note.content || '';
+      const res = await window.electronAPI.recsummaryGenerate({ transcript });
+      if (res?.success && res.data) {
+        note.aiSummaryStruct = res.data;
+        this._akNote = note;
+        body.innerHTML = this._akStructuredHtml(res.data);
+        statusEl.textContent = '';
+        try {
+          await window.electronAPI.notebookUpdateNote(this._akNoteId, { aiSummaryStruct: res.data });
+        } catch (_) {}
+      } else if (res?.disabled) {
+        body.innerHTML =
+          '<div class="ak-summary-card"><h5>📝 摘要总结已关闭</h5><p>可在「设置 → 向量库 → 录音摘要总结」中开启。</p></div>';
+        statusEl.textContent = '';
+      } else {
+        statusEl.textContent = '❌ ' + (res?.error || '摘要生成失败');
+        statusEl.style.color = 'var(--danger)';
+      }
+    } catch (e) {
+      statusEl.textContent = '❌ ' + e.message;
+      statusEl.style.color = 'var(--danger)';
+    } finally {
+      this._akSummarizing = false;
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async _akToFileUrl(p) {
+    if (/^(https?:|file:|blob:)/.test(p)) return p;
+    if (window.electronAPI?.pathToFileUrl) return window.electronAPI.pathToFileUrl(p);
+    return 'file://' + encodeURI(p);
+  },
+
+  _showAudioKnowledge() {
+    ['calendarView','notebookView','knowledgeView','documentsView','insightView','aiAssistantView']
+      .forEach(id => document.getElementById(id)?.classList.add('hidden'));
+    document.getElementById('taskComposeView')?.classList.add('hidden');
+    document.getElementById('audioKnowledgeView')?.classList.remove('hidden');
+    document.querySelectorAll('.view-tab').forEach(t => t.classList.remove('active'));
+    const dateNav = document.querySelector('.date-navigator');
+    if (dateNav) dateNav.style.display = 'none';
+    this._setCurrentViewName('audio');
+  },
+
+  _hideAudioKnowledge() {
+    const audio = document.getElementById('akAudio');
+    if (audio) audio.pause();
+    if (this._akReadObserver) { this._akReadObserver.disconnect(); this._akReadObserver = null; }
+    document.getElementById('audioKnowledgeView')?.classList.add('hidden');
+    // 若是追加录音，返回父音频知识视图的“追加录音”列表
+    if (this._akParentAudioId) {
+      const pid = this._akParentAudioId;
+      this._akParentAudioId = null;
+      return this.openAudioKnowledge(pid).then(() => {
+        // 新工作台把追加录音放在左栏，没有独立 append Tab；切回转写即可
+        if (window.AudioWorkspace?.switchTab) window.AudioWorkspace.switchTab('transcript');
+      });
+    }
+    const back = this._viewBeforeAudio || 'notebook';
+    if (back === 'ai') return this.showAIAssistantView();
+    const known = ['calendar','notebook','knowledge','documents','insight'];
+    const target = known.includes(back) ? back : 'notebook';
+    const tab = document.querySelector(`.view-tab[data-view="${target}"]`);
+    if (tab) tab.click();
+    else this.loadNotes(this._noteCurrentCategory || 'all');
+  },
+
+  _akSwitchTab(name) {
+    document.querySelectorAll('.ak-tab').forEach(t => t.classList.toggle('active', t.dataset.akTab === name));
+    ['transcript','summary','append'].forEach(n =>
+      document.getElementById(`akPanel${n[0].toUpperCase()+n.slice(1)}`)?.classList.toggle('hidden', n !== name));
+    if (name === 'summary') this._akMaybeGenerateSummary();
+  },
+
+  /* 已读 / 未读：进入视口上部即永久标记为已读 */
+  _akInitReadObserver() {
+    if (this._akReadObserver) this._akReadObserver.disconnect();
+    const root = document.getElementById('akScroll');
+    const lines = document.querySelectorAll('#akTranscript p');
+    this._akReadObserver = new IntersectionObserver((entries) => {
+      entries.forEach(en => { if (en.isIntersecting) en.target.classList.add('ak-read'); });
+    }, { root, threshold: 0.15, rootMargin: '0px 0px -35% 0px' });
+    lines.forEach(l => this._akReadObserver.observe(l));
+  },
+
+  /* 播放器 */
+  _akTogglePlay() {
+    const audio = document.getElementById('akAudio');
+    if (!this._akHasAudio) {
+      this._akToast('暂无音频文件，已展示文本知识布局');
+      return;
+    }
+    if (audio.paused) audio.play(); else audio.pause();
+  },
+  _akSetPlayingUI(playing) {
+    document.getElementById('akIconPlay')?.classList.toggle('hidden', playing);
+    document.getElementById('akIconPause')?.classList.toggle('hidden', !playing);
+  },
+  _akSkip(sec) {
+    if (!this._akHasAudio) { this._akToast('暂无音频文件'); return; }
+    const audio = document.getElementById('akAudio');
+    audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + sec));
+  },
+  _akCycleSpeed() {
+    const order = [1, 1.25, 1.5, 2, 0.75];
+    this._akSpeed = order[(order.indexOf(this._akSpeed) + 1) % order.length];
+    const audio = document.getElementById('akAudio');
+    audio.playbackRate = this._akSpeed;
+    document.getElementById('akBtnSpeed').textContent = this._akSpeed.toFixed(2).replace(/0$/,'').replace(/\.$/,'') + 'x';
+  },
+  _akFmt(t) {
+    if (!isFinite(t) || t < 0) t = 0;
+    const h = Math.floor(t/3600), m = Math.floor(t%3600/60), s = Math.floor(t%60);
+    return [h,m,s].map(v => String(v).padStart(2,'0')).join(':');
+  },
+  _akSetProgress(cur, dur) {
+    const pct = dur ? Math.max(0, Math.min(1, cur/dur)) * 100 : 0;
+    document.getElementById('akProgressFill').style.width = pct + '%';
+    document.getElementById('akProgressThumb').style.left = pct + '%';
+  },
+  /* 确定有效时长：MediaRecorder 生成的 webm 常报 Infinity，
+     依次尝试：媒体自身时长 → Infinity 探测 → 笔记记录的录音时长 */
+  async _akResolveDuration() {
+    const audio = document.getElementById('akAudio');
+    if (!audio) return;
+    if (isFinite(audio.duration) && audio.duration > 0) {
+      this._akDuration = audio.duration;
+      document.getElementById('akTotTime').textContent = this._akFmt(audio.duration);
+      return;
+    }
+    // Infinity 探测：跳到极大位置，浏览器会暴露真实时长
+    if (!this._akDurProbed) {
+      this._akDurProbed = true;
+      try {
+        await new Promise((res) => {
+          const once = () => { audio.removeEventListener('timeupdate', once); res(); };
+          audio.addEventListener('timeupdate', once);
+          audio.currentTime = 1e101;
+          setTimeout(res, 600);
+        });
+        if (isFinite(audio.duration) && audio.duration > 0) {
+          this._akDuration = audio.duration;
+          audio.currentTime = 0;
+          document.getElementById('akTotTime').textContent = this._akFmt(audio.duration);
+          return;
+        }
+        audio.currentTime = 0;
+      } catch (_) {}
+    }
+    // 最后回退到笔记记录的时长
+    if (!(this._akDuration > 0) && this._akNote?.audioDuration > 0) {
+      this._akDuration = this._akNote.audioDuration;
+      document.getElementById('akTotTime').textContent = this._akFmt(this._akDuration);
+    }
+  },
+  _akSeekByEvent(e) {
+    if (!this._akHasAudio) return;
+    const audio = document.getElementById('akAudio');
+    const track = document.getElementById('akProgress');
+    const r = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - r.left)/r.width));
+    // 优先用真实时长，否则用记录的有效时长
+    if (isFinite(audio.duration) && audio.duration > 0) audio.currentTime = ratio * audio.duration;
+    else if (this._akDuration > 0) audio.currentTime = ratio * this._akDuration;
+  },
+
+  async _akAddTag() {
+    const label = (window.prompt('输入标签名称') || '').trim();
+    if (!label) return;
+    const note = this._akNote;
+    const tags = (note.tags || []).concat([label]);
+    await window.electronAPI.notebookUpdateNote(this._akNoteId, { tags });
+    note.tags = tags;
+    const tagsBox = document.getElementById('akTags');
+    const b = document.createElement('button');
+    b.className = 'ak-tag'; b.textContent = label;
+    b.addEventListener('click', () => b.classList.toggle('active'));
+    tagsBox.insertBefore(b, document.getElementById('akTagAdd'));
+  },
+
+  /* 追加录音：前往新建页录制并自动开始录音，保存成功后回调关联到当前音频 */
+  async _akGoAppendRecord() {
+    // 记录关联目标，saveAIToNote 保存成功后据此关联
+    this._akPendingAppendParent = this._akNoteId;
+    // 前往新建页
+    this.showTaskModal();
+    // 自动开始录音
+    await this._startVoiceInput();
+  },
+
+  /* 新建录音保存成功后：把新录音记事项关联到原音频记事项，并返回原视图 */
+  async _akLinkAppend(parentId, childId) {
+    try {
+      const parentRes = await window.electronAPI.notebookGetNote(parentId);
+      const parent = parentRes.note;
+      const ids = Array.isArray(parent?.appendAudioIds) ? parent.appendAudioIds.slice() : [];
+      if (!ids.includes(childId)) ids.push(childId);
+      await window.electronAPI.notebookUpdateNote(parentId, { appendAudioIds: ids });
+      // 子记事项回指父音频，便于其“返回”回到原音频
+      await window.electronAPI.notebookUpdateNote(childId, { parentAudioId: parentId });
+    } catch (e) {
+      console.error('[AK] link append failed:', e);
+    }
+    this._akPendingAppendParent = null;
+    // 返回原音频知识视图并定位到“追加录音”
+    await this.openAudioKnowledge(parentId);
+    this._akSwitchTab('append');
+    this._akToast('已关联追加录音');
+  },
+
+  /* 渲染已追加的录音列表；点击任一条目以同样的音频视图打开 */
+  async _akRenderAppendList(note) {
+    const box = document.getElementById('akAppendList');
+    if (!box) return;
+    const ids = Array.isArray(note.appendAudioIds) ? note.appendAudioIds : [];
+    box.innerHTML = '';
+    if (!ids.length) { box.classList.remove('has-items'); return; }
+    box.classList.add('has-items');
+
+    const title = document.createElement('div');
+    title.className = 'ak-append-list-title';
+    title.textContent = '已追加的录音';
+    box.appendChild(title);
+
+    for (const id of ids) {
+      let item = null;
+      try { item = (await window.electronAPI.notebookGetNote(id)).note; } catch (_) {}
+      if (!item) continue;
+      const label = item.title || '追加录音';
+      const time = item.createdAt
+        ? new Date(item.createdAt).toLocaleString('zh-CN', { hour12: false }) : '';
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'ak-append-item';
+      row.innerHTML =
+        '<span class="ak-append-item-icon">🎧</span>' +
+        '<span class="ak-append-item-meta">' +
+          `<span class="ak-append-item-label">${this.escapeHtml(label)}</span>` +
+          `<span class="ak-append-item-time">${this.escapeHtml(time)}</span>` +
+        '</span>' +
+        '<span class="ak-append-item-chevron">›</span>';
+      row.addEventListener('click', () => this.openAudioKnowledge(id));
+      box.appendChild(row);
+    }
+  },
+
+  _akToast(msg) {
+    let t = document.getElementById('akToast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'akToast';
+      t.style.cssText = 'position:absolute;left:50%;bottom:32px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;font-size:12.5px;padding:9px 16px;border-radius:10px;z-index:50;pointer-events:none;opacity:0;transition:opacity .2s ease;';
+      document.getElementById('audioKnowledgeView')?.appendChild(t);
+    }
+    t.textContent = msg;
+    requestAnimationFrame(() => { t.style.opacity = '1'; });
+    clearTimeout(this._akToastTimer);
+    this._akToastTimer = setTimeout(() => { t.style.opacity = '0'; }, 1800);
+  },
+
   hideTaskModal() {
-    document.getElementById('taskModal')?.classList.add('hidden');
+    this._hideTaskCompose();
     this.editingTask = null;
+    // 取消新建：放弃尚未完成的“追加录音”关联意图
+    this._akPendingAppendParent = null;
     // 如果正在录音，停止录音
     if (this._voiceRecording) {
       this._cancelVoiceInput();
@@ -16142,8 +18380,21 @@ ${JSON.stringify(reportData, null, 2)}`;
 
   saveTask() {
     const titleInput = document.getElementById('taskTitle');
-    const title = titleInput.value.trim();
-    
+    let title = titleInput.value.trim();
+
+    // 兜底：用户只在「AI 智能分析」框输入内容、未点 AI 分析就直接保存时，
+    // 取首行作为标题、全文写入描述，避免标题为空导致点击「保存」看似无响应
+    if (!title && this._aiTaskEditor) {
+      const raw = (this._aiTaskEditor.getText() || '').trim();
+      if (raw) {
+        const firstLine = raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) || raw.slice(0, 30);
+        title = firstLine.slice(0, 30);
+        titleInput.value = title;
+        const descEl0 = document.getElementById('taskDesc');
+        if (descEl0 && !descEl0.value.trim()) descEl0.value = raw;
+      }
+    }
+
     if (!title) {
       this.showToast('请输入任务标题', 'error');
       titleInput.focus();
@@ -16154,7 +18405,6 @@ ${JSON.stringify(reportData, null, 2)}`;
     const dueInput = document.getElementById('taskDue');
     const durationInput = document.getElementById('taskDuration');
     const priorityInput = document.getElementById('taskPriority');
-    const syncCalendarInput = document.getElementById('syncCalendar');
     const taskTypeInput = document.getElementById('taskType');
     const taskExpertInput = document.getElementById('taskExpert');
     const taskType = taskTypeInput?.value || 'manual';
@@ -16221,27 +18471,46 @@ ${JSON.stringify(reportData, null, 2)}`;
       const updatedTask = Store.updateTask(this.editingTask.id, taskData);
       updatedTask.reminders = Reminder.calculateReminders(updatedTask);
       Store.updateTask(updatedTask.id, { reminders: updatedTask.reminders });
-      
-      if (syncCalendarInput.checked && taskType !== 'ai_scheduled' && window.electronAPI) {
-        window.electronAPI.addToCalendar(updatedTask);
-      }
-      
+
       // v1.1 反馈：编辑任务
       if (this.editingTask._aiTraceId && window.electronAPI?.feedback?.edit) {
         window.electronAPI.feedback.edit(this.editingTask._aiTraceId, this.editingTask, taskData, 'manual_edit');
       }
-      
-      this.showToast('任务已更新');
+
+      if (taskType !== 'ai_scheduled') {
+        // 是否真正写入系统日历由设置总开关决定（syncTaskToCalendar 内部门控）
+        this.syncTaskToCalendar(updatedTask, '任务已更新');
+      } else {
+        this.showToast('任务已更新');
+      }
     } else {
       const newTask = Store.addTask(taskData);
+      // 桌面宠物即时提醒：用户显式新建待办（周期实例等自动生成不走此入口，不会误报）
+      try { window.electronAPI?.petTaskEvent?.({ type: 'add', title: newTask.title || '' }); } catch (_) {}
       newTask.reminders = Reminder.calculateReminders(newTask);
       Store.updateTask(newTask.id, { reminders: newTask.reminders });
-      
-      // AI 小助手定时任务默认不同步到日历
-      if (syncCalendarInput.checked && taskType !== 'ai_scheduled' && window.electronAPI) {
-        window.electronAPI.addToCalendar(newTask);
+
+      // 小忆执行链路从主进程 db 读取任务：新建后立即落库，避免等待 5 分钟批量同步
+      const persistForAgent = window.electronAPI?.dbSaveTasks
+        ? window.electronAPI.dbSaveTasks(Store.getTasks()).catch(() => {})
+        : Promise.resolve();
+      // 写作意图判定（异步，不阻塞保存；命中后仅补 agentIntent 字段）
+      if (taskType !== 'ai_scheduled' && window.electronAPI?.agentTaskIntent) {
+        persistForAgent
+          .then(() => window.electronAPI.agentTaskIntent({
+            taskId: newTask.id,
+            title: newTask.title || '',
+            description: newTask.description || '',
+            taskType: taskType || '',
+          }))
+          .then((res) => {
+            if (!res || !res.isWritable) return;
+            Store.updateTask(newTask.id, { agentIntent: { ...res, at: new Date().toISOString() } });
+            this.renderTaskList();
+          })
+          .catch(() => {});
       }
-      
+
       // 周期性任务：标记为模板并生成未来的实例
       if (recurrence && recurrence.type !== 'none') {
         const updatedRecurrence = {
@@ -16257,16 +18526,17 @@ ${JSON.stringify(reportData, null, 2)}`;
         // 预生成未来实例（未来30天）
         this._generateRecurringInstances(newTask);
       }
-      
-      // AI 小助手任务：立即注册定时执行
+
+      // AI 小助手任务：立即注册定时执行（默认不同步到日历）
       if (taskType === 'ai_scheduled') {
         this._scheduleAITask(newTask);
         this.showToast(`AI 小助手任务已创建，将在截止时间自动执行`);
-      } else if (recurrence && recurrence.type !== 'none') {
-        const label = Store.getRecurrenceLabel(recurrence);
-        this.showToast(`周期性任务已创建（${label}）`);
       } else {
-        this.showToast('任务已创建');
+        const baseLabel = (recurrence && recurrence.type !== 'none')
+          ? `周期性任务已创建（${Store.getRecurrenceLabel(recurrence)}）`
+          : '任务已创建';
+        // 是否写入系统日历由设置总开关决定（syncTaskToCalendar 内部门控），并反馈真实结果
+        this.syncTaskToCalendar(newTask, baseLabel);
       }
     }
     
@@ -16432,6 +18702,12 @@ ${JSON.stringify(reportData, null, 2)}`;
   },
   
   async saveAIToNote() {
+    // 保存时若仍在录音：先自动停止（结束收音、释放麦克风并保留完整录音），
+    // 否则录音不会被保存，且麦克风会一直处于收音状态。
+    if (this._voiceRecording) {
+      await this._stopVoiceInput();
+    }
+
     const textContent = this._aiTaskEditor ? this._aiTaskEditor.getText().trim() : (document.getElementById('aiTaskInput')?.value?.trim() || '');
     const htmlContent = this._aiTaskEditor ? this._aiTaskEditor.getHTML() : undefined;
     // 富文本可能只有图片没有文字，此时 htmlContent 有内容但 textContent 为空
@@ -16443,23 +18719,56 @@ ${JSON.stringify(reportData, null, 2)}`;
     
     try {
       if (window.electronAPI) {
-        const category = this.autoClassifyNote(textContent || '图片笔记');
-        
+        const category = this._aiTaskEditor ? this.autoClassifyNote(textContent || '图片笔记') : 'general';
+
+        // 若本次新建使用了语音输入，先将录音落盘，再把绝对路径挂到记事项
+        let audioPath;
+        if (this._voiceAudioBuffer && this._voiceAudioBuffer.length && window.electronAPI.notebookSaveAudio) {
+          try {
+            const saved = await window.electronAPI.notebookSaveAudio({ bytes: this._voiceAudioBuffer, ext: 'webm' });
+            if (saved && saved.success) audioPath = saved.path;
+          } catch (audioErr) {
+            console.error('保存录音失败:', audioErr);
+          }
+        }
+
         const result = await window.electronAPI.notebookAddNote({
           content: textContent || '图片笔记',
           htmlContent: htmlContent,
-          category: category
+          category: category,
+          ...(audioPath ? { audioPath } : {}),
+          ...(audioPath && this._voiceAudioDuration ? { audioDuration: this._voiceAudioDuration } : {})
         });
-        
+
         if (result.success) {
+          this._voiceAudioBuffer = null;
+          this._voiceAudioDuration = 0;
+          const newNote = result.note || null;
           if (result.duplicate) {
             this.showToast('今天已有相同内容，已跳过', 'info');
           } else {
             this.incrementNewNoteCount();
-            this.showToast(`已保存到记事本（${this.getNoteCategoryLabel(category)}）`);
+            this.showToast(`已保存到记事本（${this.getNoteCategoryLabel(category)}）${audioPath ? '，含录音 🎧' : ''}`);
+            // ASR 逐句时间戳写入录音旁车文件（不进入记事本正文）
+            if (audioPath && this._voiceUtterances.length && window.electronAPI.audioSegmentsSave) {
+              try {
+                await window.electronAPI.audioSegmentsSave({
+                  audioPath,
+                  utterances: this._voiceUtterances,
+                  durationMs: Math.round(Number(newNote?.audioDuration || this._voiceAudioDuration || 0) * 1000),
+                  isNew: true
+                });
+              } catch (e) { console.warn('保存语音时间戳失败:', e.message); }
+            }
           }
+          this._voiceUtterances = [];
           document.getElementById('aiTaskInput') && (document.getElementById('aiTaskInput').value = '');
           if (this._aiTaskEditor) this._aiTaskEditor.clear();
+
+          // 追加录音流程：新建并保存后，把该录音记事项关联到原音频记事项，再返回原视图
+          if (!result.duplicate && newNote?.id && this._akPendingAppendParent) {
+            await this._akLinkAppend(this._akPendingAppendParent, newNote.id);
+          }
         }
       }
     } catch (error) {
@@ -16542,6 +18851,8 @@ ${JSON.stringify(reportData, null, 2)}`;
   },
   
   renderTaskList() {
+    // 重渲染会移除被悬停的节点，mouseout 不会触发 → 残留的悬浮详情需要主动清理
+    this._hideTaskHoverPreview();
     const tasks = Store.getTasks().filter(t => t.status !== 'completed');
     const container = document.getElementById('taskList');
     
@@ -16647,6 +18958,16 @@ ${JSON.stringify(reportData, null, 2)}`;
       }
       return;
     }
+    // 交给小忆（打开小忆对话面板）
+    if (e.target.closest('.agent-task-btn')) {
+      e.stopPropagation();
+      try {
+        window.electronAPI?.petPanelOpen?.({ tab: 'chat' });
+      } catch (_) {}
+      return;
+    }
+    // 回到录音原句（P0-6，逻辑见 audio/audioTaskRef.js）
+    if (window.AudioTaskRef?.handleClick?.(e, taskId)) return;
     // 点击任务项本身 → 打开编辑
     const task = Store.getTasks().find(t => t.id === taskId);
     if (task) this.showTaskModal(task);
@@ -16685,6 +19006,17 @@ ${JSON.stringify(reportData, null, 2)}`;
     // 周期性任务徽标
     const recurrenceLabel = Store.getRecurrenceLabel(task.recurrence);
     const recurrenceBadge = recurrenceLabel ? `<span class="recurrence-badge">🔁 ${recurrenceLabel}</span>` : '';
+    // 小忆：写作意图 / 执行状态徽标与操作入口
+    const agentStatus = task.agent?.status || '';
+    const agentStatusLabel = { queued: '排队中', running: '执行中', succeeded: '已生成', failed: '失败', cancelled: '已取消' }[agentStatus] || '';
+    const agentBadge = agentStatusLabel
+      ? `<span class="ai-task-badge">🤖 ${agentStatusLabel}</span>`
+      : (task.agentIntent?.isWritable ? `<span class="ai-task-badge">🤖 可交给小忆</span>` : '');
+    const agentBtn = (task.agentIntent?.isWritable || agentStatus)
+      ? `<button class="task-action-btn agent-task-btn" title="${agentStatus ? '在小忆对话中继续' : '交给小忆执行'}">🤖</button>`
+      : '';
+    // 录音来源任务：提供「回到原句」入口（P0-6，逻辑见 audio/audioTaskRef.js）
+    const audioRefBtn = window.AudioTaskRef?.buttonFor?.(task) || '';
     // 计算该任务已完成的番茄数
     const completedPomodoros = (task.pomodoroSessions || []).filter(s => s.type === 'work' && s.completed).length;
     const pomodoroCountHtml = completedPomodoros > 0 ? `<span class="pomodoro-count">🍅×${completedPomodoros}</span>` : '';
@@ -16709,7 +19041,7 @@ ${JSON.stringify(reportData, null, 2)}`;
       <div class="task-item${task.isDraft ? ' draft-item' : ''}${isOverdue ? ' overdue-item' : ''}" data-id="${task.id}" data-hover-content="${this.escapeHtml(hoverContent)}">
         <div class="task-checkbox"></div>
         <div class="task-info">
-          <div class="title">${task.title} ${draftBadge} ${overdueBadge} ${aiTaskBadge} ${recurrenceBadge}</div>
+          <div class="title">${task.title} ${draftBadge} ${overdueBadge} ${aiTaskBadge} ${recurrenceBadge} ${agentBadge}</div>
           <div class="meta">
             ${priorityBadge}
             <span class="${isOverdue ? 'overdue-text' : ''}">${relativeTime}</span>
@@ -16719,6 +19051,8 @@ ${JSON.stringify(reportData, null, 2)}`;
           </div>
         </div>
         <div class="task-actions">
+          ${audioRefBtn}
+          ${agentBtn}
           <button class="task-action-btn start-pomodoro" title="增加一个番茄钟">🍅</button>
           <button class="task-action-btn delete-task-btn" title="删除任务">🗑</button>
         </div>
@@ -16729,6 +19063,9 @@ ${JSON.stringify(reportData, null, 2)}`;
   completeTask(taskId) {
     const task = Store.getTasks().find(t => t.id === taskId);
     Store.completeTask(taskId);
+    // 桌面宠物即时庆祝：渲染层 localStorage 是待办唯一真实来源，
+    // 此处事件驱动立即反馈，不依赖每 5 分钟一次的数据库批量同步
+    try { window.electronAPI?.petTaskEvent?.({ type: 'done' }); } catch (_) {}
     
     // 周期性任务完成后，自动生成下一个实例
     if (task?.recurrence?.isInstance || task?.recurrence?.isTemplate) {
@@ -16817,7 +19154,7 @@ ${JSON.stringify(reportData, null, 2)}`;
     }
   },
 
-  showToast(message, type = 'success') {
+  showToast(message, type = 'success', duration = 2000) {
     const existingToast = document.querySelector('.toast');
     if (existingToast) {
       existingToast.remove();
@@ -16837,6 +19174,9 @@ ${JSON.stringify(reportData, null, 2)}`;
       border-radius: 12px;
       font-size: 14px;
       z-index: 3000;
+      max-width: 80vw;
+      text-align: center;
+      line-height: 1.5;
       animation: fadeIn 0.3s ease;
     `;
     
@@ -16845,7 +19185,7 @@ ${JSON.stringify(reportData, null, 2)}`;
     setTimeout(() => {
       toast.style.animation = 'fadeOut 0.3s ease';
       setTimeout(() => toast.remove(), 300);
-    }, 2000);
+    }, duration);
   },
 
   // === 自定义弹窗方法已提取到 app-clipboard-dialog.js ===
@@ -16906,11 +19246,6 @@ ${JSON.stringify(reportData, null, 2)}`;
         });
       }
     });
-  },
-
-  // === Agent 产物保存按钮绑定（已由 chatMessages 事件委托统一处理，此方法保留兼容空壳）===
-  _bindArtifactSaveButtons(container) {
-    // no-op: 由 _handleChatClick 事件委托统一处理
   },
 
   // === 下载文件到 Agent 产物 ===
@@ -17803,10 +20138,18 @@ ${JSON.stringify(reportData, null, 2)}`;
   },
 
   _loadAppearanceSettings() {
-    this._renderThemeGrid();
-    this._loadVisualToggles();
-    this._loadFontSize();
-    this._loadStartupPage();
+    // 各子模块错误隔离：任何一步渲染异常都不得阻断后续面板（尤其桌宠开关）的绑定与交互
+    const steps = [
+      ['themeGrid', () => this._renderThemeGrid()],
+      ['visualToggles', () => this._loadVisualToggles()],
+      ['fontSize', () => this._loadFontSize()],
+      ['startupPage', () => this._loadStartupPage()],
+    ];
+    for (const [name, fn] of steps) {
+      try { fn(); } catch (e) { console.error(`[Settings] appearance "${name}" init failed:`, e); }
+    }
+    // 兜底再绑一次桌宠设置（方法内部幂等），保证任何时序下开关都可用
+    try { this._bindPetSettings(); } catch (e) { console.error('[Settings] pet settings rebind failed:', e); }
   },
 
   _loadReminderSettings() {
@@ -17849,6 +20192,55 @@ ${JSON.stringify(reportData, null, 2)}`;
     toggle('reminderEnoughTime', 'enoughTimeBeforeDue');
     toggle('reminderNearDeadline', 'nearDeadlineTime');
     select('reminderOverdueInterval', 'overdueReminderInterval');
+
+    // 系统日历同步总开关（默认关闭）
+    this._bindCalendarSyncSetting();
+  },
+
+  /** 绑定「同步待办到系统日历」总开关（SSOT：Store.settings.syncSystemCalendar，默认 false） */
+  _bindCalendarSyncSetting() {
+    const el = document.getElementById('syncSystemCalendar');
+    if (!el) return;
+    el.checked = Store.getSettings().syncSystemCalendar === true;
+    if (el._calBound) return;
+    el._calBound = true;
+    el.addEventListener('change', () => {
+      const current = Store.getSettings();
+      current.syncSystemCalendar = el.checked;
+      Store.saveSettings(current);
+      if (el.checked) {
+        this._showCalendarAuthGuide();
+      } else {
+        this.showToast('已关闭系统日历同步，待办仅保存在 Memora 内');
+      }
+    });
+  },
+
+  /** 开启系统日历同步时的授权引导 */
+  _showCalendarAuthGuide() {
+    document.querySelector('.cal-auth-guide-overlay')?.remove();
+    const overlay = document.createElement('div');
+    overlay.className = 'cal-auth-guide-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.35);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;z-index:5000;animation:fadeIn 0.2s ease;';
+    const dialog = document.createElement('div');
+    dialog.style.cssText = 'width:380px;max-width:90%;background:var(--bg-card);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.2);overflow:hidden;';
+    dialog.innerHTML = `
+      <div style="padding:20px 24px 8px;font-size:17px;font-weight:600;color:var(--text-primary);">需要授权控制“日历”</div>
+      <div style="padding:4px 24px 18px;font-size:13px;color:var(--text-secondary);line-height:1.7;">
+        开启后，新建待办会通过 AppleScript 写入 macOS“日历”App 的「TaskFlow」日历。首次创建待办时，系统会弹窗请求“控制日历”的自动化权限，请点击「好」。<br><br>
+        若未弹窗，或之前误点了“不允许”，请前往：<b>系统设置 → 隐私与安全性 → 自动化 → Memora Vault</b>，勾选“日历”；若列表中没有该项，重新创建一条待办即可再次触发授权弹窗。
+      </div>
+      <div style="display:flex;border-top:0.5px solid var(--border-light);">
+        <button class="cal-auth-ok" style="flex:1;padding:14px;border:none;background:transparent;font-size:15px;font-weight:600;color:var(--primary-color,#0a84ff);cursor:pointer;">我知道了</button>
+      </div>`;
+    overlay.appendChild(dialog);
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.style.animation = 'fadeOut 0.15s ease';
+      setTimeout(() => overlay.remove(), 150);
+    };
+    dialog.querySelector('.cal-auth-ok').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
   },
 
   /** 加载智能上下文设置 */
@@ -17982,6 +20374,13 @@ ${JSON.stringify(reportData, null, 2)}`;
       });
       if (prefs.hover === false) document.body.classList.add('no-hover');
     }
+
+    this._bindPetSettings();
+  },
+
+  /** 桌面宠物设置：绑定逻辑独立在 pet-settings.js，避免继续膨胀本文件 */
+  _bindPetSettings() {
+    if (typeof window.initPetSettings === 'function') window.initPetSettings();
   },
 
   _saveVisualPrefs(key, value) {
@@ -18029,12 +20428,8 @@ ${JSON.stringify(reportData, null, 2)}`;
     // 延迟执行，确保所有视图和事件已初始化
     setTimeout(() => {
       if (saved === 'ai-assistant') {
+        // v3.6：AI 启动页即原生 dsh Web 工作台，无多模式需要恢复
         this.showAIAssistantView();
-        // 如果配置了 AI 模式，同步切换
-        const aiMode = localStorage.getItem('memora-startup-ai-mode');
-        if (aiMode && aiMode !== this._aiAssistantMode) {
-          this._setGlobalAIMode(aiMode);
-        }
       } else {
         const tab = document.querySelector(`.view-tab[data-view="${saved}"]`);
         if (tab) tab.click();
@@ -18467,3 +20862,5 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 window.App = App;
+// 兼容各模块中按 window.app 引用实例的写法（否则会解析到 id="app" 的 DOM 元素）
+window.app = App;

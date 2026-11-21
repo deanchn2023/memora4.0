@@ -1,0 +1,19 @@
+/* 小忆面板「对话」页 —— 小窗与降级适配 */
+
+@media (max-height: 560px) {
+  .welcome { padding: 2px 4px; }
+  .welcome .halo { width: 64px; height: 64px; margin-bottom: 10px; }
+  .welcome .halo .ava { width: 64px; height: 64px; border-radius: 20px; }
+  .welcome h3 { font-size: 17px; }
+  .welcome .sub { font-size: 11px; line-height: 1.7; margin: 6px 2px 12px; }
+  .suggest { gap: 7px; }
+  .sugg { padding: 8px 9px; gap: 8px; border-radius: 11px; }
+  .sugg .si { width: 24px; height: 24px; border-radius: 7px; }
+  .sugg .si svg { width: 13px; height: 13px; }
+  .sugg .sd { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome .halo .ava,
+  .typing i { animation: none; }
+}

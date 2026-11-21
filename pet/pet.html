@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';" />
+  <title>豆姐</title>
+  <link rel="stylesheet" href="pet.css" />
+</head>
+<body>
+  <div id="stage" data-state="idle">
+    <!-- 状态气泡（pointer-events:none，永不拦截点击） -->
+    <div id="bubble" class="bubble hidden"></div>
+
+    <!-- 待办可执行提示 chip（唯一可点的气泡形态，8 秒自动消失） -->
+    <button id="taskChip" class="task-chip hidden" type="button"></button>
+
+    <!-- 悬停快捷面板：对话 / 新建记事本 / 语音记事本 / 小忆面板 -->
+    <div id="quickActions" class="qa-panel" hidden>
+      <button class="qa-btn" data-action="panel" title="打开小忆面板" aria-label="打开小忆面板">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+          <path d="M8 9h8M8 13h5"/>
+        </svg>
+      </button>
+      <button class="qa-btn" data-action="dsh" title="和 dsh 对话" aria-label="和 dsh 对话">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.9-.9L3 21l1.9-5.6A8.5 8.5 0 1 1 21 11.5z"/>
+        </svg>
+      </button>
+      <button class="qa-btn" data-action="new-note" title="新建记事本" aria-label="新建记事本">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 20h9"/>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>
+        </svg>
+      </button>
+      <button class="qa-btn" data-action="voice-note" title="语音记事本" aria-label="语音记事本">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" y1="19" x2="12" y2="23"/>
+          <line x1="8" y1="23" x2="16" y2="23"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- 猫身命中区 -->
+    <div id="cat" class="hit-area">
+      <div id="catWrap">
+        <div id="catAnim">
+          <img id="spriteA" class="sprite-layer show" src="assets/pet-idle.png" draggable="false" alt="豆姐" />
+          <img id="spriteB" class="sprite-layer" src="assets/pet-idle.png" draggable="false" alt="" />
+          <div id="zzz" class="zzz hidden"><span>z</span><span>z</span><span>z</span></div>
+        </div>
+        <div class="cat-shadow"></div>
+      </div>
+    </div>
+  </div>
+  <script src="sprite-layer.js"></script>
+  <script src="avatar-pack.js"></script>
+  <script src="pet.js"></script>
+</body>
+</html>
