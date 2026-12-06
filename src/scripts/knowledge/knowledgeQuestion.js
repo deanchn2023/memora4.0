@@ -21,6 +21,15 @@
     if (!raw) return false;
     if (compact(raw).length < 6) return false;
     if (/[？?]\s*$/.test(raw)) return true;
+    // 英文问句：疑问词开头（Wh- / Do / Does / Did / Can / Could / Is / Are / Will / Should...）
+    if (/^(what|why|how|when|where|who|which|whose|do|does|did|can|could|is|are|was|were|will|would|should|shall|may|might)\b/i.test(raw)) {
+      return true;
+    }
+    // 日语问句：句末礼貌体疑问（ですか / ますか / でしょうか 等）
+    if (/(ですか|ますか|でしょうか|でしょう|ですかね|かな|かしら)\s*[？?]?$/.test(raw)) return true;
+    // 韩语问句：句末疑问终结（…까 / 나요 / 죠 / 인가요 等）
+    if (/(까|나요|죠|인가요|은가요|냐고요)\s*[?.!]?$/.test(raw)) return true;
+    // 中文疑问词
     for (var i = 0; i < QUESTION_WORDS.length; i++) {
       if (raw.indexOf(QUESTION_WORDS[i]) >= 0) return true;
     }

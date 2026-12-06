@@ -1,0 +1,105 @@
+{
+  "archetype": "company_intro",
+  "render_mode": "slot_fill",
+  "source_slide_index": 4,
+  "when_to_use": "背景与能力介绍",
+  "slots": [
+    {
+      "id": "大模型从探索走向应用…",
+      "type": "text",
+      "text": "说明",
+      "rect": [
+        173.2,
+        284.3,
+        170.0,
+        58.8
+      ],
+      "maxChars": 17,
+      "maxLines": 2
+    },
+    {
+      "id": "文本框_4",
+      "type": "text",
+      "text": "文字注释",
+      "rect": [
+        166.8,
+        349.5,
+        182.8,
+        45.8
+      ],
+      "maxChars": 18,
+      "maxLines": 1
+    },
+    {
+      "id": "大模型从探索走向应用…",
+      "type": "text",
+      "text": "说明",
+      "rect": [
+        173.2,
+        536.2,
+        170.0,
+        58.8
+      ],
+      "maxChars": 17,
+      "maxLines": 2
+    },
+    {
+      "id": "文本框_4",
+      "type": "text",
+      "text": "文字注释",
+      "rect": [
+        166.8,
+        601.4,
+        182.8,
+        45.8
+      ],
+      "maxChars": 18,
+      "maxLines": 1
+    },
+    {
+      "id": "大模型从探索走向应用…",
+      "type": "text",
+      "text": "说明",
+      "rect": [
+        173.2,
+        788.1,
+        170.0,
+        58.8
+      ],
+      "maxChars": 17,
+      "maxLines": 2
+    },
+    {
+      "id": "文本框_4",
+      "type": "text",
+      "text": "文字注释",
+      "rect": [
+        141.6,
+        853.3,
+        233.3,
+        45.8
+      ],
+      "maxChars": 23,
+      "maxLines": 1
+    },
+    {
+      "id": "文本框_2",
+      "type": "text",
+      "text": "方正兰亭黑Pro - 48号字",
+      "rect": [
+        227.5,
+        72.8,
+        1465.1,
+        68.4
+      ],
+      "maxChars": 147,
+      "maxLines": 2
+    }
+  ],
+  "capacity_limits": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "notes": "按占位符宽高保守估算，超出则拆页"
+  }
+}

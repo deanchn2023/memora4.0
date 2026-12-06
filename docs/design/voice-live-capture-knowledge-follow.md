@@ -297,11 +297,19 @@ DSH 队列（忙则等待，单轮串行）→ dshInvoke + onDSHStream
 
 ### 5.5 DSH 调用、并发与额度
 
-- **独立会话**：每次提问不传 `sessionId`（新建会话），prompt 自带全部上下文，避免长会话污染与 token 膨胀。渲染层从首个 `{ event: 'session', sessionId }` 事件取得本次 sid，后续只处理该 sid 的事件。
+- **单场录音复用一个会话**：第一次提问不传 `sessionId`（由 DSH 新建），渲染层从首个 `{ event: 'session', sessionId }` 事件取得 sid 并记录；同一场录音（一次采集或一次详情页打开）内的后续问题都带上该 sid 复用同一会话，录音结束或页面关闭后清空，下一场重新创建。每个问题的 prompt 仍自带全部上下文，不依赖会话历史。
+- **豆包 CLI 引擎同样复用**：首次运行从 `stderr.log` 的 `{"type":"session","session_id":"…"}` 解析会话 id 并记录，后续问题以 `--resume` 续聊同一会话；作用域与 DSH 一致（一场录音一个会话，重新 attach 后清空）。
 - **单轮串行**：`knowledgeFollow` 内置队列（并发 1）。调用前通过新增只读 IPC `dsh:get-status` 查询 `{ busy }`；忙则每 2 秒重试，最多等 60 秒，超时卡片显示「小忆正忙」+ 重试按钮。
 - **额度**：`dsh:get-status` 一并返回 `{ searchUsed, searchLimit }`；接近上限时答案卡片底部提示，不阻断回答（搜索是 DSH 内部 harness，关闭与否由主进程策略决定）。
 - **超时**：单问 60 秒无 `done` 则中止并展示「回答超时」，不影响录音与转写。
 - **未配置 DSH**：开关可打开，但答案栏显示「DSH 未配置，去设置」；手动提问给出同样引导。
+
+### 5.6 会议结束后的问答整理
+
+- **触发**：采集保存成功后把音频路径写入 `sessionStorage.memora:qaDigestPending`；工作台打开该录音时自动整理一次（删除标记，避免重复调用模型）。历史录音在问答 Tab 显示「整理本场问题」按钮，手动触发。
+- **输入**：本场旁车 `answers` 最近 40 条（总量 ≤16000 字），提示词要求合并语义重复问题、统一答复口径、保留结论/数字/负责人/时间，输出 `{items:[{question,answer}]}` JSON，最多 40 条。
+- **引擎**：复用当前知识跟随引擎（`KnowledgeRunner.runPrompt`），不检索资料、不带会话，超时放宽到 180 秒；失败时在问题清单区域展示错误与重试。
+- **存储**：整理结果写入旁车 `qaDigest = { generatedAt, items[] }`（`audio-segments:set-digest`）；后续保存转写/说话人时保留该字段。问答 Tab 顶部渲染「问题清单 · 统一答复」；有新问答时提示「有新问答，建议重新整理」。
 
 **Prompt 模板**（systemRole）：
 

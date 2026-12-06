@@ -65,6 +65,7 @@
           '<button type="button" class="aks-tab" data-aks-tab="outline">大纲</button>' +
           '<button type="button" class="aks-tab" data-aks-tab="qa" data-i18n="kf.qaTab">问答</button>' +
           '<span class="aks-tabs-spacer"></span>' +
+          '<span class="aks-lang hidden" id="aksLang"></span>' +
           '<div class="aks-speakers" id="aksSpeakers"></div>' +
         '</div>' +
         '<div class="aks-panel" id="aksPanelTranscript">' +
@@ -78,7 +79,10 @@
           '<div class="aks-summary" id="aksSummary"></div>' +
         '</div>' +
         '<div class="aks-panel hidden" id="aksPanelOutline"><div class="aks-outline" id="aksOutline"></div></div>' +
-        '<div class="aks-panel hidden" id="aksPanelQa"><div class="aks-qa-history" id="aksQaHistory"></div></div>' +
+        '<div class="aks-panel hidden" id="aksPanelQa">' +
+          '<div class="aks-qa-digest" id="aksQaDigest"></div>' +
+          '<div class="aks-qa-history" id="aksQaHistory"></div>' +
+        '</div>' +
         '<aside class="kf-drawer hidden" id="aksQaDrawer">' +
           '<header class="kf-drawer-head">' +
             '<span class="kf-drawer-title" data-i18n="kf.drawerTitle">知识跟随</span>' +

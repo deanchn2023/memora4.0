@@ -1,0 +1,157 @@
+{
+  "archetype": "architecture",
+  "render_mode": "slot_fill",
+  "source_slide_index": 5,
+  "when_to_use": "架构/流程/关系图",
+  "slots": [
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        312.2,
+        374.4,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "方正兰亭黑Pro_Regular_30号字",
+      "type": "text",
+      "text": "方正兰亭黑Pro Regular 30号字",
+      "rect": [
+        152.9,
+        796.9,
+        404.7,
+        41.2
+      ],
+      "maxChars": 40,
+      "maxLines": 1
+    },
+    {
+      "id": "标题文字",
+      "type": "text",
+      "text": "标题文字",
+      "rect": [
+        280.2,
+        269.6,
+        160.2,
+        50.2
+      ],
+      "maxChars": 16,
+      "maxLines": 2
+    },
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        312.2,
+        497.6,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        312.2,
+        620.9,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        1512.2,
+        374.4,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "标题文字",
+      "type": "text",
+      "text": "标题文字",
+      "rect": [
+        1480.1,
+        269.6,
+        160.2,
+        50.2
+      ],
+      "maxChars": 16,
+      "maxLines": 2
+    },
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        1512.2,
+        495.6,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "正文内容",
+      "type": "text",
+      "text": "正文内容",
+      "rect": [
+        1512.2,
+        620.9,
+        96.1,
+        52.9
+      ],
+      "maxChars": 9,
+      "maxLines": 2
+    },
+    {
+      "id": "方正兰亭黑Pro_Regular_30号字",
+      "type": "text",
+      "text": "方正兰亭黑Pro Regular 30号字",
+      "rect": [
+        1357.8,
+        796.9,
+        404.7,
+        41.2
+      ],
+      "maxChars": 40,
+      "maxLines": 1
+    },
+    {
+      "id": "文本框_2",
+      "type": "text",
+      "text": "方正兰亭黑Pro - 48号字",
+      "rect": [
+        227.5,
+        72.8,
+        1465.1,
+        68.4
+      ],
+      "maxChars": 147,
+      "maxLines": 2
+    }
+  ],
+  "capacity_limits": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "notes": "按占位符宽高保守估算，超出则拆页"
+  }
+}

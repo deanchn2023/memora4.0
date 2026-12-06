@@ -1,0 +1,176 @@
+/* ============ 视频工作台：步骤 7 成片交付 ============ */
+
+.vd-page { display: flex; flex-direction: column; gap: 14px; }
+
+/* ---------- 播放器 ---------- */
+.vd-player-card {
+  padding: 12px; border: 0.5px solid var(--vs-line); border-radius: 14px;
+  background: var(--vs-card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.vd-player {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  aspect-ratio: 16 / 9; overflow: hidden; border-radius: 10px; background: #000000;
+}
+
+.vd-video {
+  display: block; width: 100%; height: 100%;
+  background: #000000; object-fit: contain; outline: none;
+}
+
+.vd-video:focus-visible { outline: 2px solid var(--vs-accent); outline-offset: -2px; }
+
+.vd-player-empty {
+  padding: 24px; text-align: center;
+  font-size: 12px; line-height: 1.6; color: rgba(255, 255, 255, 0.72);
+  user-select: text; -webkit-user-select: text;
+}
+
+.vd-player-foot { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 10px; }
+.vd-player-title { font-size: 12px; font-weight: 650; color: var(--vs-text); }
+.vd-player-meta { font-size: 10.5px; color: var(--vs-muted); font-variant-numeric: tabular-nums; }
+
+.vd-signed {
+  margin-left: auto; padding: 2px 8px; border-radius: 999px;
+  background: rgba(255, 149, 0, 0.12); color: #8a4b00;
+  font-size: 9.5px; font-weight: 600; line-height: 1.6; white-space: nowrap; user-select: none;
+}
+
+.vd-player-note {
+  margin: 8px 0 0; padding: 6px 9px; border-radius: 7px;
+  background: rgba(255, 149, 0, 0.1); color: #8a4b00;
+  font-size: 10.5px; line-height: 1.5; user-select: text; -webkit-user-select: text;
+}
+
+/* ---------- 操作 ---------- */
+.vd-actions-panel { margin-bottom: 0; }
+.vd-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vd-error:not([hidden]) { margin: 0; }
+
+/* ---------- 元信息 ---------- */
+.vd-meta-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+
+.vd-metric {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0;
+  padding: 9px 11px; border: 0.5px solid var(--vs-line);
+  border-radius: 10px; background: var(--vs-bg);
+}
+
+.vd-metric-label {
+  font-size: 9.5px; font-weight: 650; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--vs-faint); user-select: none;
+}
+
+.vd-metric-value {
+  font-size: 12.5px; font-weight: 650; color: var(--vs-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  user-select: text; -webkit-user-select: text;
+}
+
+/* ---------- 版本记录 ---------- */
+.vd-version-list { display: flex; flex-direction: column; gap: 7px; }
+
+.vd-version {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 11px; border: 0.5px solid var(--vs-line);
+  border-radius: 10px; background: var(--vs-bg);
+}
+
+.vd-version.is-current { border-color: rgba(0, 113, 227, 0.28); background: rgba(0, 113, 227, 0.06); }
+.vd-version-main { flex: 1; min-width: 0; }
+.vd-version-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.vd-version-no { font-size: 12px; font-weight: 700; color: var(--vs-text); font-variant-numeric: tabular-nums; }
+
+.vd-version-badge {
+  padding: 1px 7px; border-radius: 999px;
+  background: var(--vs-accent); color: #ffffff;
+  font-size: 9px; font-weight: 650; line-height: 1.6; user-select: none;
+}
+
+.vd-version-time { font-size: 9.5px; color: var(--vs-faint); font-variant-numeric: tabular-nums; }
+
+.vd-version-files {
+  margin: 3px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--vs-muted);
+  overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+
+.vd-version .vs-btn { flex: 0 0 auto; }
+
+/* ---------- 决策时间线 ---------- */
+.vd-timeline {
+  display: flex; flex-direction: column; gap: 0;
+  margin: 0; padding: 0; list-style: none;
+  max-height: 260px; overflow-y: auto; overscroll-behavior: contain;
+}
+
+.vd-decision {
+  display: flex; gap: 10px; padding: 7px 0;
+  border-top: 0.5px solid var(--vs-line);
+}
+
+.vd-decision:first-child { border-top: 0; padding-top: 0; }
+
+.vd-decision-time {
+  flex: 0 0 auto; padding-top: 1px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px; color: var(--vs-faint); font-variant-numeric: tabular-nums;
+}
+
+.vd-decision-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.vd-decision-action { font-size: 11px; font-weight: 600; color: var(--vs-text); overflow-wrap: anywhere; }
+
+.vd-decision-detail {
+  font-size: 10.5px; line-height: 1.55; color: var(--vs-muted); overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text;
+}
+
+/* ---------- 分享 / 发布 ---------- */
+.vd-share-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+
+.vd-caption {
+  margin-top: 10px; padding: 11px 12px;
+  border: 0.5px dashed var(--vs-line-strong); border-radius: 10px; background: var(--vs-bg);
+}
+
+.vd-caption-label {
+  display: block; margin-bottom: 4px;
+  font-size: 9.5px; font-weight: 650; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--vs-faint); user-select: none;
+}
+
+.vd-caption-text {
+  margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--vs-text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text;
+}
+
+.vd-caption-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+
+/* ---------- 底部 ---------- */
+.vd-foot { margin-top: 2px; }
+.vd-foot-spacer { flex: 1; }
+.vd-empty { padding: 48px 24px; }
+
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"] .vd-signed { background: rgba(255, 159, 10, 0.16); color: #ffc46b; }
+[data-theme="dark"] .vd-player-note { background: rgba(255, 159, 10, 0.14); color: #ffc46b; }
+[data-theme="dark"] .vd-version.is-current { border-color: rgba(10, 132, 255, 0.36); background: rgba(10, 132, 255, 0.12); }
+[data-theme="dark"] .vd-version-badge { color: #ffffff; }
+[data-theme="dark"] .vd-caption { border-color: rgba(255, 255, 255, 0.2); }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 900px) {
+  .vd-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 620px) {
+  .vd-meta-grid,
+  .vd-share-grid { grid-template-columns: minmax(0, 1fr); }
+  .vd-player-foot { align-items: flex-start; }
+  .vd-signed { margin-left: 0; }
+  .vd-version { flex-wrap: wrap; }
+  .vd-version .vs-btn { margin-left: 0; }
+  .vd-actions { flex-direction: column; align-items: stretch; }
+  .vd-actions .vs-btn { width: 100%; }
+  .vd-timeline { max-height: 320px; }
+}

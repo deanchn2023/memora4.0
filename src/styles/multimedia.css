@@ -1,0 +1,123 @@
+/* ============ 多媒体外壳（Deck / 视频） ============ */
+
+/* ---------- 子标签栏：与 deck topbar 视觉连续 ---------- */
+.mm-subtabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 24px;
+  box-sizing: border-box;
+  background: var(--bg-card);
+  border-bottom: 0.5px solid var(--border-color);
+}
+
+.mm-subtabs-title {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+/* ---------- 分段控件 ---------- */
+.mm-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-tertiary, rgba(0, 0, 0, 0.05));
+}
+
+.mm-seg-btn {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 3px 14px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition:
+    color 0.15s var(--transition, ease),
+    background-color 0.15s var(--transition, ease),
+    box-shadow 0.15s var(--transition, ease);
+}
+
+.mm-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.mm-seg-btn.active {
+  background: var(--bg-card);
+  color: var(--primary-color);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.mm-seg-btn:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 1px;
+}
+
+/* ---------- 面板与宿主 ---------- */
+#mmDeckPane,
+#mmVideoPane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#mmDeckPane.hidden,
+#mmVideoPane.hidden {
+  display: none !important;
+}
+
+#mmDeckHost,
+#mmVideoHost {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---------- 占位 ---------- */
+.mm-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"] .mm-seg {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .mm-seg-btn {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .mm-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .mm-seg-btn.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}

@@ -44,6 +44,23 @@
     return out;
   }
 
+  /** 记事本双语正文：逐句「原文 + 中文译文」，无译文时保留原文 */
+  function bilingualContent(transcript, title, utterances, translations) {
+    var list = Array.isArray(utterances) ? utterances : [];
+    var map = translations && typeof translations === 'object' ? translations : {};
+    var blocks = [];
+    for (var i = 0; i < list.length; i++) {
+      var u = list[i] || {};
+      var text = String(u.text || '').trim();
+      if (!text) continue;
+      var tr = String(map[u.id] || '').trim();
+      blocks.push(tr && tr !== text ? text + '\n' + tr : text);
+    }
+    var body = blocks.join('\n\n').trim();
+    if (!body) body = String(transcript || '').trim();
+    return body || ('[' + title + ']');
+  }
+
   function toBytes(blob) {
     if (!blob) return Promise.resolve(null);
     if (blob.arrayBuffer) {
@@ -97,8 +114,10 @@
     var c = capture || {};
     var title = String(o.title || '').trim() || defaultTitle();
     var durationMs = Math.max(0, Math.round(Number(c.durationMs) || 0));
+    var utterances = Array.isArray(c.utterances) ? c.utterances : [];
+    var translations = c.translations && typeof c.translations === 'object' ? c.translations : {};
     var transcript = String(c.text || '').trim();
-    var content = transcript || ('[' + title + ']');
+    var content = bilingualContent(transcript, title, utterances, translations);
 
     var bytes = await toBytes(c.blob);
     if (!bytes || !bytes.length) return { ok: false, error: '没有可保存的录音' };
@@ -148,7 +167,6 @@
     }
 
     // 3) 旁车 v2：逐句时间戳 / 标记章节 / 本场问答
-    var utterances = Array.isArray(c.utterances) ? c.utterances : [];
     var answers = Array.isArray(c.answers) ? c.answers : [];
     var sidecarError = '';
     if (utterances.length) {
@@ -159,13 +177,21 @@
           durationMs: durationMs,
           chapters: toChapters(c.markers, durationMs),
           answers: answers,
-          isNew: true
+          translations: translations,
+          language: c.language || '',
+          // 说话人分离关闭（多语种/自动模式）时不伪造「说话人 A」，保持无说话人展示
+          isNew: c.diarization !== false
         });
         if (!seg || !seg.success) sidecarError = (seg && seg.error) || '时间戳保存失败';
       } catch (e) {
         sidecarError = e.message;
       }
     }
+
+    // 打标：本次刚结束的录音，工作台首次打开时自动整理问题清单
+    try {
+      if (window.sessionStorage) window.sessionStorage.setItem('memora:qaDigestPending', audio.path);
+    } catch (_) {}
 
     return {
       ok: true,

@@ -1,0 +1,148 @@
+/* ============ 视频工作台：步骤 6 合成质检 ============ */
+
+.vq-page { display: flex; flex-direction: column; gap: 14px; }
+
+/* ---------- 运行前 ---------- */
+.vq-intro { display: flex; flex-direction: column; gap: 10px; }
+.vq-intro-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.vq-intro-head h3 { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--vs-text); }
+
+.vq-intro-text {
+  margin: 0; max-width: 620px; font-size: 12px; line-height: 1.6; color: var(--vs-muted);
+  user-select: text; -webkit-user-select: text;
+}
+
+.vq-intro-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vq-intro .vs-alert { margin: 0; }
+.vq-error:not([hidden]) { margin: 0; }
+
+/* ---------- 汇总条 ---------- */
+.vq-summary {
+  padding: 15px 16px; border: 0.5px solid var(--vs-line); border-radius: 13px;
+  background: var(--vs-card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.vq-summary-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.vq-summary-head h3 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--vs-text); }
+.vq-summary-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+
+.vq-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border: 0.5px solid transparent; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+  font-variant-numeric: tabular-nums; user-select: none;
+}
+
+.vq-chip strong { font-weight: 750; }
+.vq-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.vq-chip-pass { background: rgba(52, 199, 89, 0.14); border-color: rgba(52, 199, 89, 0.24); color: #1a7f37; }
+.vq-chip-warn { background: rgba(255, 149, 0, 0.14); border-color: rgba(255, 149, 0, 0.26); color: #8a4b00; }
+.vq-chip-manual { background: rgba(0, 113, 227, 0.1); border-color: rgba(0, 113, 227, 0.2); color: #0066cc; }
+.vq-chip-fail { background: rgba(255, 59, 48, 0.1); border-color: rgba(255, 59, 48, 0.24); color: #c4121a; }
+
+.vq-summary-note {
+  margin: 10px 0 0; font-size: 10.5px; line-height: 1.55; color: var(--vs-faint);
+  user-select: text; -webkit-user-select: text;
+}
+
+/* ---------- 质量门分组 ---------- */
+.vq-group {
+  padding: 16px; border: 0.5px solid var(--vs-line); border-radius: 13px;
+  background: var(--vs-card); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.vq-group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.vq-group-head h3 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--vs-text); }
+
+.vq-group-hint {
+  margin: 0 0 9px; font-size: 10.5px; line-height: 1.55; color: var(--vs-faint);
+  user-select: text; -webkit-user-select: text;
+}
+
+.vq-gates { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+
+.vq-gate {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 12px; border: 0.5px solid var(--vs-line);
+  border-radius: 10px; background: var(--vs-bg);
+}
+
+.vq-gate-icon {
+  flex: 0 0 auto; display: grid; place-items: center;
+  width: 22px; height: 22px; border-radius: 50%;
+  font-size: 12px; font-weight: 750; line-height: 1; user-select: none;
+}
+
+.vq-gate-main { flex: 1; min-width: 0; }
+.vq-gate-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+.vq-gate-id {
+  padding: 1px 5px; border-radius: 4px;
+  background: rgba(120, 120, 128, 0.12); color: var(--vs-faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9px; line-height: 1.5; user-select: none;
+}
+
+.vq-gate-label { font-size: 12px; font-weight: 600; color: var(--vs-text); }
+
+.vq-gate-status {
+  margin-left: auto; padding: 2px 8px; border-radius: 999px;
+  font-size: 10px; font-weight: 650; line-height: 1.5; white-space: nowrap; user-select: none;
+}
+
+.vq-gate-detail {
+  margin: 5px 0 0; font-size: 11px; line-height: 1.6; color: var(--vs-muted);
+  overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+
+.vq-manual-flag {
+  display: inline-block; margin-right: 5px; padding: 0 5px;
+  border-radius: 4px; background: rgba(0, 113, 227, 0.12); color: #0066cc;
+  font-size: 9.5px; font-weight: 650; line-height: 1.6; user-select: none;
+}
+
+.vq-gate .vs-btn { flex: 0 0 auto; align-self: center; }
+
+/* 状态色 */
+.vq-gate-pass .vq-gate-icon { background: rgba(52, 199, 89, 0.16); color: #1a7f37; }
+.vq-gate-pass .vq-gate-status { background: rgba(52, 199, 89, 0.14); color: #1a7f37; }
+.vq-gate-warn .vq-gate-icon { background: rgba(255, 149, 0, 0.16); color: #8a4b00; }
+.vq-gate-warn .vq-gate-status { background: rgba(255, 149, 0, 0.16); color: #8a4b00; }
+.vq-gate-warn { border-color: rgba(255, 149, 0, 0.26); }
+.vq-gate-manual .vq-gate-icon { background: rgba(0, 113, 227, 0.12); color: #0066cc; }
+.vq-gate-manual .vq-gate-status { background: rgba(0, 113, 227, 0.12); color: #0066cc; }
+.vq-gate-manual { border-color: rgba(0, 113, 227, 0.2); }
+.vq-gate-fail .vq-gate-icon { background: rgba(255, 59, 48, 0.14); color: #c4121a; }
+.vq-gate-fail .vq-gate-status { background: rgba(255, 59, 48, 0.12); color: #c4121a; }
+.vq-gate-fail { border-color: rgba(255, 59, 48, 0.26); }
+
+/* ---------- 底部动作 ---------- */
+.vq-foot { margin-top: 2px; }
+.vq-foot-spacer { flex: 1; }
+.vq-empty { padding: 48px 24px; }
+
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"] .vq-chip-pass { background: rgba(48, 209, 88, 0.16); color: #5ee08a; }
+[data-theme="dark"] .vq-chip-warn { background: rgba(255, 159, 10, 0.16); color: #ffc46b; }
+[data-theme="dark"] .vq-chip-manual { background: rgba(10, 132, 255, 0.18); color: #7cbaff; }
+[data-theme="dark"] .vq-chip-fail { background: rgba(255, 69, 58, 0.18); color: #ff9a92; }
+[data-theme="dark"] .vq-gate-pass .vq-gate-icon,
+[data-theme="dark"] .vq-gate-pass .vq-gate-status { background: rgba(48, 209, 88, 0.18); color: #5ee08a; }
+[data-theme="dark"] .vq-gate-warn .vq-gate-icon,
+[data-theme="dark"] .vq-gate-warn .vq-gate-status { background: rgba(255, 159, 10, 0.18); color: #ffc46b; }
+[data-theme="dark"] .vq-gate-manual .vq-gate-icon,
+[data-theme="dark"] .vq-gate-manual .vq-gate-status,
+[data-theme="dark"] .vq-manual-flag { background: rgba(10, 132, 255, 0.18); color: #7cbaff; }
+[data-theme="dark"] .vq-gate-fail .vq-gate-icon,
+[data-theme="dark"] .vq-gate-fail .vq-gate-status { background: rgba(255, 69, 58, 0.2); color: #ff9a92; }
+[data-theme="dark"] .vq-gate-id { background: rgba(255, 255, 255, 0.12); }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 620px) {
+  .vq-gate { flex-wrap: wrap; }
+  .vq-gate .vs-btn { margin-left: 32px; }
+  .vq-gate-status { margin-left: 0; }
+  .vq-intro-actions { flex-direction: column; align-items: stretch; }
+  .vq-intro-actions .vs-btn { width: 100%; }
+}

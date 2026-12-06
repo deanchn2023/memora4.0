@@ -6,6 +6,17 @@ const { app } = require('electron');
 // 记事本存储路径：打包后必须使用 userData 目录（ASAR 内只读）
 const NOTEBOOK_PATH = path.join(app.getPath('userData'), 'notebook');
 
+// 豆包交付物是 Agent 产出：未指定分类或落到默认「其他」时统一归入 Agent任务。
+// 同时兼容标签与标题前缀两种来源（MCP 写入、豆包同步）。
+const DOUBAO_ARTIFACT_TAG = '豆包交付物';
+const DOUBAO_ARTIFACT_TITLE_RE = /^\s*\[豆包交付物\]/;
+
+function isDoubaoArtifact(note) {
+  if (!note) return false;
+  if (Array.isArray(note.tags) && note.tags.includes(DOUBAO_ARTIFACT_TAG)) return true;
+  return DOUBAO_ARTIFACT_TITLE_RE.test(String(note.title || ''));
+}
+
 // 确保目录存在
 if (!fs.existsSync(NOTEBOOK_PATH)) {
   fs.mkdirSync(NOTEBOOK_PATH, { recursive: true });
@@ -32,6 +43,11 @@ class Notebook {
         for (const note of this.notes) {
           if (!note.contentHash && note.content) {
             note.contentHash = this._hashContent(note.content);
+            needSave = true;
+          }
+          // 迁移：豆包交付物曾被 MCP 默认写入「其他」，统一修正为 Agent任务
+          if (note.category === 'general' && isDoubaoArtifact(note)) {
+            note.category = 'agent';
             needSave = true;
           }
         }
@@ -111,7 +127,9 @@ class Notebook {
       htmlContent: note.htmlContent || null,
       title: note.title || this.extractTitle(note.content),
       aiSummary: note.aiSummary || null,
-      category: note.category || 'general',
+      category: isDoubaoArtifact(note) && (!note.category || note.category === 'general')
+        ? 'agent'
+        : (note.category || 'general'),
       tags: note.tags || [],
       pinned: note.pinned || false,
       renderMode: note.renderMode || 'richtext',

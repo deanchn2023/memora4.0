@@ -15,10 +15,18 @@ const tasks = require('../doubao-cli/tasks');
 
 const TIMEOUT_MS = 3 * 60 * 1000;
 const MAX_ANSWER = 20000;
+// 豆包 CLI 会在 stderr 输出 {"type":"session","session_id":"..."}；
+// 取出后带 --resume 复用，实现「一场录音同一个会话」。
+const SESSION_ID_RE = /"session_id"\s*:\s*"([^"]+)"/;
 
 /** 去掉 CLI 可能在首尾输出的空行，并限制答案长度 */
 function cleanAnswer(text) {
   return String(text || '').replace(/^\s+|\s+$/g, '').slice(0, MAX_ANSWER);
+}
+
+function parseSessionId(stderr) {
+  const m = SESSION_ID_RE.exec(String(stderr || ''));
+  return m ? m[1] : '';
 }
 
 function taskFailed(task) {
@@ -53,6 +61,8 @@ async function askDoubao(p) {
     timeoutMs,
     hidden: true,
     source: 'knowledge-follow',
+    // 同一场录音内传入上一次的会话 id，CLI 以 --resume 续聊；首次为空则新建
+    sessionId: String((p && p.sessionId) || '').trim() || undefined,
   };
 
   // 低推理强度；个别模型不支持该档位时按错误提示回退一次
@@ -67,7 +77,7 @@ async function askDoubao(p) {
       hint: attempt.hint || '',
     };
   }
-  return { success: true, answer: attempt.answer };
+  return { success: true, answer: attempt.answer, sessionId: attempt.sessionId || '' };
 }
 
 /** 把 CLI 的原始失败翻译成用户能处理的中文提示 */
@@ -104,7 +114,7 @@ async function attemptRun(opts, timeoutMs) {
   if (!answer) {
     return { ok: false, error: 'DOUBAO_EMPTY_ANSWER', text };
   }
-  return { ok: true, answer, text };
+  return { ok: true, answer, text, sessionId: parseSessionId(outputs.stderr) };
 }
 
 module.exports = { askDoubao };

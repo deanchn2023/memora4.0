@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';" />
+  <title>豆姐桌宠层</title>
+  <link rel="stylesheet" href="layer.css" />
+  <link rel="stylesheet" href="layer-cards.css" />
+</head>
+<body>
+  <div id="stage">
+    <!-- 全部豆姐与气泡都在这一层，按角色绝对定位 -->
+    <div id="pets"></div>
+
+    <section id="bubble" class="bubble hidden" data-hot="bubble">
+      <header class="bubble-head">
+        <span id="bEmoji" class="b-emoji">🧭</span>
+        <div class="b-title">
+          <strong id="bName">豆姐</strong>
+          <em id="bMeta"></em>
+        </div>
+        <button id="bClose" class="b-close" type="button" title="收起">×</button>
+      </header>
+      <div id="bBody" class="b-body"></div>
+      <footer id="bFoot" class="b-foot"></footer>
+    </section>
+
+    <!-- 四角信息卡：默认隐藏 -->
+    <div id="cards" class="hidden">
+      <section class="card top-left" id="scheduleCard" data-hot="card">
+        <header class="card-head">
+          <span class="card-dot" style="--dot:#5B8FF9"></span>
+          <h2>今日日程</h2>
+          <span class="card-count" id="scheduleCount">0</span>
+        </header>
+        <ul class="list" id="scheduleList"></ul>
+        <p class="empty" id="scheduleEmpty">今天没有到期任务，适合推进长期事项。</p>
+      </section>
+
+      <section class="card top-right" id="planCard" data-hot="card">
+        <header class="card-head">
+          <span class="card-dot" style="--dot:#E8C87A"></span>
+          <h2>助理安排</h2>
+          <button class="mini-btn" id="refreshPlan" type="button" title="重新安排">↻</button>
+        </header>
+        <p class="plan-greeting" id="planGreeting">助理豆姐正在安排今天的豆姐…</p>
+        <p class="plan-focus" id="planFocus"></p>
+        <div class="plan-tags" id="planTags"></div>
+      </section>
+
+      <section class="card bottom-left" id="usageCard" data-hot="card">
+        <header class="card-head">
+          <span class="card-dot" style="--dot:#4FB3A5"></span>
+          <h2>今日使用</h2>
+          <span class="card-count" id="usageTotal">0</span>
+        </header>
+        <ul class="usage-list" id="usageList"></ul>
+        <p class="empty" id="usageEmpty">还没有使用记录，点一位豆姐试试。</p>
+      </section>
+
+      <section class="card bottom-right" id="taskCard" data-hot="card">
+        <header class="card-head">
+          <span class="card-dot" style="--dot:#9B7EDE"></span>
+          <h2>最近任务</h2>
+          <button class="mini-btn" id="openMain" type="button" title="打开 Memora">↗</button>
+        </header>
+        <ul class="task-list" id="taskList"></ul>
+        <p class="empty" id="taskEmpty">还没有豆包任务。</p>
+      </section>
+
+      <button class="cards-close" id="cardsClose" data-hot="bar" type="button">收起信息卡</button>
+    </div>
+
+    <div class="toast hidden" id="toast"></div>
+  </div>
+  <script src="layer-bubble.js"></script>
+  <script src="layer-cards.js"></script>
+  <script src="layer.js"></script>
+</body>
+</html>

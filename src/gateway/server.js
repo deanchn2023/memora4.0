@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { registerConfigRoutes } = require('./config-routes');
+const { registerEngineeringRoutes } = require('./engineering-routes');
 
 const DEFAULT_PORT = 3747;
 
@@ -36,7 +37,8 @@ function route(method, pattern, handler) {
 // ========== 对外启动/停止 ==========
 
 function startGateway({ db, notebook, memoryStore, knowledgeStore, userDataPath, getMainWindow,
-                        getProfile, getDoclib, getPublicConfig, configService }) {
+                        getProfile, getDoclib, getPublicConfig, configService,
+                        projectStore, docs, projectSecrets, getVaultLockState, scanner }) {
   if (httpServer) return;
 
   cfgPath = path.join(userDataPath, 'gateway.json');
@@ -62,7 +64,8 @@ function startGateway({ db, notebook, memoryStore, knowledgeStore, userDataPath,
     } catch { /* 通知失败不影响业务 */ }
   };
 
-  const ctx = { db, notebook, memoryStore, knowledgeStore, notify, getProfile, getDoclib, getPublicConfig, configService };
+  const ctx = { db, notebook, memoryStore, knowledgeStore, notify, getProfile, getDoclib, getPublicConfig, configService,
+                projectStore, docs, projectSecrets, getVaultLockState, scanner };
   registerRoutes(ctx);
 
   httpServer = http.createServer((req, res) => handleRequest(req, res, ctx));
@@ -169,6 +172,9 @@ function registerRoutes({ db, notebook, memoryStore, knowledgeStore, notify, get
 
   // ---------- 配置域（对话配置 schema / 读写 / 重置 / 审计） ----------
   registerConfigRoutes(route);
+
+  // ---------- 研发库·工程域（工程 / 发布 / 文档 / 密钥 / 审计） ----------
+  registerEngineeringRoutes(route);
 
   // ---------- 任务 ----------
   route('GET', '/api/tasks', ({ query }) => {

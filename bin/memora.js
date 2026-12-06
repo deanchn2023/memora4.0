@@ -26,6 +26,9 @@ const os = require('os');
 const http = require('http');
 
 const REPO_ROOT = path.join(__dirname, '..');
+const engineeringCommands = require('./commands/engineering');
+const secretCommands = require('./commands/secret');
+const skillCommands = require('./commands/skill');
 
 // ========== 参数解析 ==========
 function parseArgs(argv) {
@@ -72,7 +75,7 @@ function loadGatewayConfig() {
   }
 }
 
-function request(method, urlPath, body) {
+function request(method, urlPath, body, options = {}) {
   return new Promise((resolve, reject) => {
     const { baseUrl, token } = loadGatewayConfig();
     const payload = body ? JSON.stringify(body) : null;
@@ -83,7 +86,7 @@ function request(method, urlPath, body) {
         'Content-Type': 'application/json',
         ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {})
       },
-      timeout: 8000
+      timeout: options.timeout || 8000
     }, (res) => {
       let raw = '';
       res.on('data', c => { raw += c; });
@@ -451,6 +454,16 @@ function help() {
   knowledge atoms ls [--domain d] [--type fact|rule|insight|procedure|question]
   knowledge atoms add "内容" · atoms rm <id> · knowledge clusters · knowledge articles
   search "关键词" [--types tasks,notes,memories,knowledge]
+  project list|add|show|resolve|scan|remove · doc import|list
+  release context [--env production] [--no-out] [--out .memora/release.env]
+  release record [--version v] [--status succeeded] [--platform vefaas|agentkit|other]
+                 [--login-required true|false] [--operator 名称] [--login-account 账号]
+                 [--agentkit true|false] [--agentkit-app 应用] [--resources-json '[{...}]']
+  release list|show <id>
+  secret search --query asr|tts|vlm [--from-project id|路径] [--from-env 环境] [--reveal]
+  secret copy --query asr [--keys a,b] [--to-project id|路径] [--env production]
+              [--from-project id|路径] [--overwrite] [--out 绝对路径]
+  skill install [--name memora-engineering|memora-release] [--force] [--json]
   stats                                     全域统计
   mcp                                       以 MCP server 启动（供豆包等 Agent 接入）
 
@@ -488,6 +501,19 @@ async function main() {
         return await fn(flags, first);
       }
       return await fn(flags);
+    }
+    if (group === 'project' || group === 'release' || group === 'doc') {
+      return await engineeringCommands.run(group, sub || 'list', flags, rest, {
+        request, apiWithFallback, readDataFile, loadGatewayConfig, defaultUserDataDir, out, maybeJson
+      });
+    }
+    if (group === 'secret') {
+      return await secretCommands.run(sub || 'search', flags, rest, {
+        request, apiWithFallback, readDataFile, loadGatewayConfig, defaultUserDataDir, out, maybeJson
+      });
+    }
+    if (group === 'skill') {
+      return skillCommands.run(sub || 'install', flags);
     }
     if (group === 'knowledge') {
       if (sub === 'atoms') {

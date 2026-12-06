@@ -51,6 +51,7 @@
     _sentences: [],
     _markers: [],
     _answers: [],
+    _translations: {},
     _saving: false,
     _state: 'idle',
     _appendTo: null,
@@ -147,9 +148,17 @@
         if (Array.isArray(list)) this._answers = list;
       }
 
+      // 等在途翻译收尾，尽量让旁车带上中文译文
+      if (window.VoiceCaptureTranslate && window.VoiceCaptureTranslate.flush) {
+        try { await window.VoiceCaptureTranslate.flush(2000); } catch (_) {}
+      }
+
       this._setStatus('saving');
       var payload = Object.assign({}, this._capture, {
         answers: this._answers,
+        translations: window.VoiceCaptureTranslate
+          ? window.VoiceCaptureTranslate.mapForSave(this._capture.utterances, this._sentences, this._translations)
+          : {},
         appendTo: this._appendTo || null
       });
       var saved;
@@ -247,7 +256,9 @@
           window.KnowledgeFollow.setEnabled(e.target.checked);
         }
       });
-      r.querySelector('#vcTranscript').addEventListener('dblclick', (e) => this._onDblClick(e));
+      if (window.VoiceCaptureEdit) {
+        window.VoiceCaptureEdit.bind(r.querySelector('#vcTranscript'), this);
+      }
       // 用户主动滚动后 5 秒内不抢滚动
       var mark = () => { this._manualUntil = Date.now() + 5000; };
       r.querySelector('#vcTranscript').addEventListener('wheel', mark, { passive: true });
@@ -267,6 +278,7 @@
       this._sentences = [];
       this._markers = [];
       this._answers = [];
+      this._translations = {};
       this._capture = null;
       this._saving = false;
       this._folded = 0;
@@ -360,16 +372,18 @@
       this._scrollToBottom();
       this._root.querySelector('#vcCount').textContent =
         t('voice.capture.count', '已识别 {n} 句', { n: this._sentences.length });
-      if (window.KnowledgeFollow && window.KnowledgeFollow.onUtterance) {
+      if (window.VoiceCaptureTranslate) {
+        window.VoiceCaptureTranslate.handleStable(this, this._root, item, (text) => this._toUtterance(item, text));
+      } else if (window.KnowledgeFollow && window.KnowledgeFollow.onUtterance) {
         try { window.KnowledgeFollow.onUtterance(this._toUtterance(item)); } catch (_) {}
       }
     },
 
-    _toUtterance(item) {
+    _toUtterance(item, text) {
       var next = this._sentences[this._sentences.indexOf(item) + 1];
       return {
         id: item.id,
-        text: item.text,
+        text: text || item.text,
         startMs: item.atMs,
         endMs: next ? next.atMs : item.atMs + 1000,
         speakerId: null
@@ -383,7 +397,9 @@
       row.className = 'vc-utt';
       row.dataset.id = item.id;
       row.innerHTML = '<span class="vc-utt-time">' + fmtClock(item.atMs / 1000) + '</span>' +
-        '<span class="vc-utt-text">' + window.VoiceCaptureDom.esc(item.text) + '</span>';
+        '<span class="vc-utt-body"><span class="vc-utt-text" title="' +
+        window.VoiceCaptureDom.esc(t('voice.capture.editHint', '右键修改，双击提问')) + '">' +
+        window.VoiceCaptureDom.esc(item.text) + '</span></span>';
       box.appendChild(row);
       while (box.querySelectorAll('.vc-utt').length > MAX_ROWS) {
         var first = box.querySelector('.vc-utt');
@@ -412,34 +428,6 @@
       if (Date.now() < this._manualUntil) return;
       var box = this._root.querySelector('#vcTranscript');
       if (box) box.scrollTop = box.scrollHeight;
-    },
-
-    _onDblClick(e) {
-      var row = e.target.closest('.vc-utt');
-      if (!row) return;
-      var id = row.dataset.id;
-      var idx = -1;
-      for (var i = 0; i < this._sentences.length; i++) {
-        if (this._sentences[i].id === id) { idx = i; break; }
-      }
-      if (idx < 0) return;
-      var item = this._sentences[idx];
-      var ctx = this._sentences.slice(Math.max(0, idx - 6), idx).map((s) => ({
-        id: s.id, text: s.text, startMs: s.atMs, endMs: s.atMs, speakerId: null
-      }));
-      if (window.KnowledgeFollow && window.KnowledgeFollow.ask) {
-        try {
-          window.KnowledgeFollow.ask({
-            source: 'capture',
-            mode: 'manual',
-            title: this._title(),
-            utterance: this._toUtterance(item),
-            contextUtterances: ctx
-          });
-        } catch (_) {}
-      } else {
-        this._toast(t('voice.capture.followMissing', '知识跟随模块未加载'));
-      }
     },
 
     // ================= 内部：控制 =================

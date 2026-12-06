@@ -11,6 +11,8 @@
 
   var ESC_RE = /[&<>"']/g;
   var ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  // 采集保存后打标：工作台打开该录音时自动整理一次问题清单
+  var DIGEST_PENDING_KEY = 'memora:qaDigestPending';
 
   function esc(s) {
     return String(s == null ? '' : s).replace(ESC_RE, function (c) { return ESC_MAP[c]; });
@@ -44,6 +46,11 @@
     mount(ws, note, seg) {
       var KF = window.KnowledgeFollow;
       if (!KF || !KF.attach || !ws?._root) return;
+      // 切换录音时清理上一场的整理状态
+      ws._digesting = false;
+      ws._digestError = '';
+      ws._digestStale = false;
+      ws._digestAutoTried = false;
       var R = ws._root;
       KF.attach({
         mode: 'workspace',
@@ -57,7 +64,9 @@
         onCreateTask: (card) => ws._createTask?.({ task: card.question, startMs: card.startMs }),
         onAnswersSaved: (answers) => {
           if (ws._segments) ws._segments.answers = answers;
+          if (ws._segments && ws._segments.qaDigest) ws._digestStale = true;
           if (ws._tab === 'qa') AudioQaHistory.refresh(ws);
+          AudioQaHistory.refreshDigest(ws);
         },
         onNotice: (msg) => ws._toast?.(msg)
       });
@@ -72,11 +81,14 @@
         speakerLabel: (id) => ((seg?.speakers || []).find(s => s.id === id) || {}).label ||
           t('kf.speaker', '说话人')
       });
+      // 会议刚结束：打开录音时自动整理一次；历史录音只显示手动入口
+      AudioQaHistory.refreshDigest(ws);
     },
 
     refresh(ws) {
       var host = document.getElementById('aksQaHistory');
       if (!host || !ws) return;
+      AudioQaHistory.refreshDigest(ws);
       AudioQaHistory.render(host, ws._segments?.answers || [], {
         speakerLabel: (id) => (ws._segments?.speakers || []).find(s => s.id === id),
         onLocate: (a) => {
@@ -85,6 +97,131 @@
         },
         onDelete: (a) => window.KnowledgeFollow?.deleteAnswer?.(a)
       });
+    },
+
+    /** 渲染 / 触发「问题清单 + 统一答复」 */
+    refreshDigest(ws) {
+      var host = document.getElementById('aksQaDigest');
+      if (!host || !ws) return;
+      var digest = ws._segments && ws._segments.qaDigest;
+      var answers = (ws._segments && ws._segments.answers) || [];
+      if (ws._digesting) {
+        host.innerHTML = '<div class="aks-digest-state">' +
+          t('kf.digest.loading', '正在整理本场问题与答复…') + '</div>';
+        return;
+      }
+      if (digest && Array.isArray(digest.items) && digest.items.length) {
+        host.innerHTML = AudioQaHistory._digestHtml(digest, { stale: ws._digestStale });
+        AudioQaHistory._bindDigest(host, ws);
+        return;
+      }
+      if (ws._digestError) {
+        host.innerHTML = '<div class="aks-digest-state err">' + esc(ws._digestError) +
+          ' <button type="button" data-act="regen">' + t('kf.digest.retry', '重试') + '</button></div>';
+        AudioQaHistory._bindDigest(host, ws);
+        return;
+      }
+      if (answers.length < 2) { host.innerHTML = ''; return; }
+      // 刚结束的录音自动整理一次，避免每次打开历史录音都产生模型调用
+      var pending = '';
+      try { pending = sessionStorage.getItem(DIGEST_PENDING_KEY) || ''; } catch (_) {}
+      if (pending && ws._note && ws._note.audioPath === pending && !ws._digestAutoTried) {
+        ws._digestAutoTried = true;
+        try { sessionStorage.removeItem(DIGEST_PENDING_KEY); } catch (_) {}
+        AudioQaHistory.generateDigest(ws, { auto: true });
+        return;
+      }
+      host.innerHTML = '<div class="aks-digest-state"><button type="button" class="aks-digest-gen" data-act="regen">' +
+        t('kf.digest.generate', '整理本场问题') + '（' + answers.length + '）</button></div>';
+      AudioQaHistory._bindDigest(host, ws);
+    },
+
+    async generateDigest(ws, opts) {
+      var o = opts || {};
+      if (!ws || ws._digesting || !window.VoiceQaDigest) return;
+      var seg = ws._segments;
+      var answers = (seg && seg.answers) || [];
+      var audioPath = ws._note && ws._note.audioPath;
+      if (answers.length < 2 || !audioPath) return;
+      ws._digesting = true;
+      ws._digestError = '';
+      AudioQaHistory.refreshDigest(ws);
+      var res;
+      try {
+        res = await window.VoiceQaDigest.generate(answers, { title: ws._note && ws._note.title });
+      } catch (e) {
+        res = { ok: false, error: e && e.message };
+      }
+      // 整理期间用户可能切到别的录音：只回写发起时的那一场
+      var same = ws._segments === seg;
+      if (same) ws._digesting = false;
+      if (!res || !res.ok) {
+        if (same) {
+          ws._digestError = (res && res.error) || t('kf.digest.failed', '问题整理失败');
+          AudioQaHistory.refreshDigest(ws);
+        }
+        if (!o.auto && ws._toast) ws._toast((res && res.error) || t('kf.digest.failed', '问题整理失败'));
+        return;
+      }
+      var E = window.electronAPI;
+      var saved = true;
+      if (E && E.audioSegmentsSetDigest) {
+        try {
+          var ret = await E.audioSegmentsSetDigest({ audioPath: audioPath, digest: res.digest });
+          saved = !!(ret && ret.success);
+        } catch (_) { saved = false; }
+      }
+      if (same) {
+        if (saved) {
+          seg.qaDigest = res.digest;
+          ws._digestStale = false;
+          ws._digestError = '';
+        } else {
+          ws._digestError = t('kf.digest.saveFailed', '整理结果保存失败');
+        }
+        AudioQaHistory.refreshDigest(ws);
+      }
+    },
+
+    _bindDigest(host, ws) {
+      host.onclick = function (e) {
+        var btn = e.target.closest('[data-act="regen"]');
+        if (!btn) return;
+        e.preventDefault();
+        AudioQaHistory.generateDigest(ws, { auto: false });
+      };
+    },
+
+    _digestHtml(digest, opts) {
+      var items = Array.isArray(digest.items) ? digest.items : [];
+      var stale = opts && opts.stale
+        ? '<span class="aks-digest-stale">' + t('kf.digest.stale', '有新问答，建议重新整理') + '</span>'
+        : '';
+      var when = '';
+      var d = new Date(digest.generatedAt);
+      if (!isNaN(d.getTime())) {
+        when = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      }
+      return '<section class="aks-digest">' +
+        '<header class="aks-digest-head">' +
+          '<div class="aks-digest-title">' + t('kf.digest.title', '问题清单 · 统一答复') +
+            '<span class="aks-digest-count">' + t('kf.digest.count', '共 {n} 条', { n: items.length }) + '</span>' +
+            stale +
+          '</div>' +
+          '<button type="button" class="aks-digest-regen" data-act="regen">' +
+            t('kf.digest.regen', '重新整理') + '</button>' +
+        '</header>' +
+        '<div class="aks-digest-list">' + items.map(function (it, i) {
+          return '<article class="aks-digest-item">' +
+            '<div class="aks-digest-q"><span class="aks-digest-idx">' + (i + 1) + '</span>' +
+              nl2br(it.question) + '</div>' +
+            '<div class="aks-digest-a">' +
+              nl2br(it.answer || t('kf.digest.noAnswer', '会议中未明确')) + '</div>' +
+          '</article>';
+        }).join('') + '</div>' +
+        (when ? '<div class="aks-digest-foot">' +
+          t('kf.digest.updatedAt', '整理于 {time}', { time: when }) + '</div>' : '') +
+      '</section>';
     },
 
     /** 渲染历史列表（按时间倒序） */

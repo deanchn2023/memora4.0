@@ -1,0 +1,280 @@
+/* ---------- Engineering layout ---------- */
+.engineering-view {
+  display: flex;
+  min-height: 0;
+  background: transparent;
+}
+
+.project-sidebar {
+  width: var(--sidebar-w);
+  flex: 0 0 var(--sidebar-w);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, .54);
+  border-right: .5px solid var(--line);
+}
+
+.sidebar-head {
+  padding: 16px 14px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--text-3);
+  text-transform: uppercase;
+}
+
+.sidebar-add {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-xs);
+}
+
+.sidebar-add:hover { color: var(--primary); border-color: var(--primary-line); }
+
+.sidebar-search {
+  margin: 0 12px 8px;
+  position: relative;
+}
+
+.sidebar-search .icon {
+  position: absolute;
+  left: 9px;
+  top: 8px;
+  color: var(--text-3);
+}
+
+.sidebar-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.sidebar-search input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+
+.project-list {
+  flex: 1;
+  overflow: auto;
+  padding: 2px 8px 14px;
+}
+
+.project-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 9px;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--text);
+  transition: background .16s var(--ease);
+}
+
+.project-item:hover { background: rgba(255, 255, 255, .72); }
+.project-item.active { background: var(--surface); box-shadow: var(--shadow-xs); }
+
+.project-avatar {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid rgba(79, 142, 247, .12);
+}
+
+.project-item:nth-child(2) .project-avatar { color: #7A5AF8; background: rgba(122, 90, 248, .10); border-color: rgba(122, 90, 248, .14); }
+.project-item:nth-child(3) .project-avatar { color: #0E9F8A; background: rgba(14, 159, 138, .10); border-color: rgba(14, 159, 138, .14); }
+.project-item:nth-child(4) .project-avatar { color: #D67A00; background: var(--accent-soft); border-color: rgba(245, 166, 35, .16); }
+
+.project-meta { min-width: 0; flex: 1; }
+.project-name-row { display: flex; align-items: center; gap: 6px; }
+.project-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-sub {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-lock { color: var(--text-3); margin-top: 6px; }
+.project-lock.unlocked { color: var(--success); }
+
+.sidebar-foot {
+  flex: 0 0 auto;
+  padding: 10px 12px 12px;
+  border-top: .5px solid var(--line);
+}
+
+.skill-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-xs);
+}
+
+.skill-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.skill-text { min-width: 0; flex: 1; }
+.skill-name { font-size: 11px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skill-sub { font-size: 10px; color: var(--text-3); margin-top: 2px; }
+
+/* ---------- Content area ---------- */
+.engineering-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.project-header {
+  flex: 0 0 auto;
+  padding: 18px 26px 12px;
+  background: rgba(255, 255, 255, .42);
+  border-bottom: .5px solid var(--line);
+}
+
+.project-header-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.project-title-block { min-width: 0; flex: 1; }
+.project-title-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.project-title {
+  font-family: "SF Pro Display", -apple-system, sans-serif;
+  font-size: 22px;
+  font-weight: 760;
+  letter-spacing: -.03em;
+  line-height: 1.15;
+}
+
+.project-path {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-3);
+  flex-wrap: wrap;
+}
+
+.path-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.path-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+
+.header-actions-row { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+
+.sub-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  margin-top: 14px;
+  background: rgba(0, 0, 0, .032);
+  border-radius: 10px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.sub-tab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sub-tab:hover { color: var(--text); background: rgba(255, 255, 255, .66); }
+.sub-tab.active {
+  color: var(--text);
+  font-weight: 650;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .07);
+}
+
+.sub-tab .phase {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-3);
+  background: var(--surface-3);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.content-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 26px 32px;
+}
+
+.content-inner { max-width: 1180px; margin: 0 auto; }
+
+/* ---------- Scrollbars ---------- */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .13); border-radius: 9px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, .22); background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1180px) {
+  .view-tab { padding: 0 8px; }
+  .brand { min-width: 120px; }
+}
+
+@media (max-width: 1020px) {
+  .app { min-width: 760px; }
+  .project-sidebar { width: 228px; flex-basis: 228px; }
+  :root { --sidebar-w: 228px; }
+  .project-header { padding-left: 18px; padding-right: 18px; }
+  .content-scroll { padding-left: 18px; padding-right: 18px; }
+}

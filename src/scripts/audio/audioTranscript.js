@@ -67,7 +67,8 @@
     setData(segments) {
       this._segments = segments;
       this._active = -1;
-      this._translations = {};
+      // 已持久化的单句译文随旁车一起恢复
+      this._translations = (segments && segments.translations) || {};
       this._selected.clear();
       this.render();
     },

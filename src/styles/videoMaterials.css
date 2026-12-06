@@ -1,0 +1,192 @@
+/* 第 1 步：需求素材面板 */
+
+.vim-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vim-drop {
+  border: 1px dashed var(--vs-border, rgba(120, 120, 128, 0.28));
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  background: var(--vs-fill-soft, rgba(120, 120, 128, 0.06));
+}
+
+.vim-drop-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--vs-text-2, #5f6368);
+}
+
+.vim-drop .vs-footnote {
+  margin: 8px 0 0;
+}
+
+.vim-link-add {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.vim-link-add .vs-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.vim-files,
+.vim-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vim-file,
+.vim-link {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--vs-border, rgba(120, 120, 128, 0.2));
+  border-radius: 10px;
+  background: var(--vs-card, #fff);
+}
+
+.vim-file-kind,
+.vim-link-kind {
+  flex: none;
+  min-width: 40px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 20px;
+  border-radius: 6px;
+  background: var(--vs-fill-soft, rgba(120, 120, 128, 0.1));
+  color: var(--vs-text-2, #5f6368);
+  padding: 0 6px;
+}
+
+.vim-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vim-file-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vs-text, #202124);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vim-file-meta {
+  font-size: 11px;
+  color: var(--vs-text-3, #80868b);
+}
+
+.vim-note {
+  height: 28px;
+  font-size: 12px;
+}
+
+.vim-link {
+  align-items: center;
+}
+
+.vim-link-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--vs-text, #202124);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vim-link-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--vs-text-3, #80868b);
+}
+
+.vim-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vim-parse-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.vim-digest {
+  border: 1px solid var(--vs-border, rgba(120, 120, 128, 0.2));
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--vs-fill-soft, rgba(120, 120, 128, 0.05));
+}
+
+.vim-digest summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--vs-text-2, #5f6368);
+}
+
+.vim-digest-text {
+  margin: 8px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--vs-text-2, #5f6368);
+  font-family: inherit;
+}
+
+.vim-warn {
+  margin: 0;
+  font-size: 12px;
+  color: #b06000;
+}
+
+.vim-suggest {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--vs-border, rgba(120, 120, 128, 0.2));
+  border-radius: 8px;
+  background: var(--vs-fill-soft, rgba(120, 120, 128, 0.05));
+}
+
+.vim-suggest strong {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.vim-suggest ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--vs-text-2, #5f6368);
+}
+
+body.theme-dark .vim-file,
+body.theme-dark .vim-link {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+body.theme-dark .vim-file-name,
+body.theme-dark .vim-link-title {
+  color: var(--vs-text, #e8eaed);
+}

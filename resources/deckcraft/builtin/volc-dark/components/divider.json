@@ -1,0 +1,27 @@
+{
+  "archetype": "divider",
+  "render_mode": "direct_clone",
+  "source_slide_index": 2,
+  "when_to_use": "章节过渡",
+  "slots": [
+    {
+      "id": "文本框_2",
+      "type": "text",
+      "text": "价值阐述\n方正兰亭黑Pro - 72号字",
+      "rect": [
+        145.0,
+        411.0,
+        1630.0,
+        211.2
+      ],
+      "maxChars": 164,
+      "maxLines": 8
+    }
+  ],
+  "capacity_limits": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "notes": "按占位符宽高保守估算，超出则拆页"
+  }
+}

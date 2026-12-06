@@ -51,6 +51,7 @@
       this._fillHeader(note);
       await window.AudioPlayer.setData(note, seg);
       window.AudioTranscript.setData(seg);
+      window.AudioTranslate?.renderLanguage?.(this);
       window.AudioPlayerPrefs.restore(this);
       this._renderSpeakers();
       this._renderChapters();
@@ -140,10 +141,11 @@
         onSeek: (ms) => window.AudioPlayer.seekMs(ms, true),
         onEdit: (id, text) => this._editUtterance(id, text),
         onRenameSpeaker: (id) => this._renameSpeaker(id),
-        onAsk: (u, idx) => window.KnowledgeFollow?.ask?.({
-          utterance: u,
-          contextUtterances: (this._segments?.utterances || []).slice(Math.max(0, idx - 6), idx)
-        })
+        onAsk: (u, idx) => window.AudioTranslate?.askOrTranslate?.(this, u, idx) ||
+          window.KnowledgeFollow?.ask?.({
+            utterance: u,
+            contextUtterances: (this._segments?.utterances || []).slice(Math.max(0, idx - 6), idx)
+          })
       });
       window.AudioPlayer.init({
         audio: R.querySelector('#aksAudio'),

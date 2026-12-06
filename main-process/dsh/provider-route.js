@@ -224,7 +224,9 @@ function syncProfilePatches(dshHome, routeName, preset, baseUrl, models) {
 
 /** 替换 patch 中 llm-pi-ai 条目（保留其中其他 provider；不存在则追加） */
 function upsertPatchEntry(text, routeName, preset, baseUrl, models) {
-  const lines = text.split('\n');
+  // dsh 新建 profile 时 patch 模板是顶层空数组 `[]`；追加块序列前必须移除，
+  // 否则 `[]` 与 `- id:` 混用会让整份 YAML 解析失败（dsh web 直接 code=1 退出）。
+  const lines = text.split('\n').filter((l) => l.trim() !== '[]');
   const start = lines.findIndex((l) => l.trim() === `- id: ${PATCH_ENTRY_ID}`);
   if (start < 0) {
     const trimmed = text.replace(/\s*$/, '');

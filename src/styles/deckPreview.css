@@ -1,0 +1,110 @@
+/* ============ DeckCraft 模板预览（页面主图 / 缩略图带 / 封面） ============ */
+
+.deck-preview-stage img#deckPreviewImg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0b0b0c;
+}
+
+.deck-preview-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.deck-preview-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.deck-preview-arrow {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--deck-line);
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms var(--ease, ease), color 140ms var(--ease, ease);
+}
+
+.deck-preview-arrow:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.deck-preview-counter {
+  min-width: 52px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.deck-preview-strip {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.deck-preview-thumb {
+  position: relative;
+  flex: 0 0 92px;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 1px solid var(--deck-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease, ease), box-shadow 140ms var(--ease, ease);
+}
+
+.deck-preview-thumb span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.deck-preview-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.deck-preview-thumb.is-loaded span { display: none; }
+
+.deck-preview-thumb:hover { border-color: var(--deck-line-strong); }
+
+.deck-preview-thumb.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.deck-thumb-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 2;
+}

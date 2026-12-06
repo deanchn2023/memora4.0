@@ -1,0 +1,13 @@
+{
+  "archetype": "ending",
+  "render_mode": "direct_clone",
+  "source_slide_index": 30,
+  "when_to_use": "致谢与联系方式",
+  "slots": [],
+  "capacity_limits": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "notes": "按占位符宽高保守估算，超出则拆页"
+  }
+}

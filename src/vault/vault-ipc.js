@@ -538,4 +538,4 @@ function register() {
   });
 }
 
-module.exports = { register, getStore: getLegacy };
+module.exports = { register, getStore: getLegacy, getSecureStore, getSecureEngine, isSecureUnlocked: () => getSecureStore().isInitialized() && getSecureStore().isUnlocked() };

@@ -1,0 +1,103 @@
+{
+  "id": "volc-light",
+  "name": "火山引擎 · 浅色",
+  "source": "builtin",
+  "status": "ready",
+  "slideCount": 30,
+  "aspect": "16:9",
+  "palette": [
+    "#000000",
+    "#FFFFFF",
+    "#A7A7A7",
+    "#535353",
+    "#1664FF",
+    "#4D4D4D"
+  ],
+  "fonts": {
+    "heading": "Helvetica",
+    "body": "FZLTHProS-B--GB1-0"
+  },
+  "styleTags": [
+    "上传"
+  ],
+  "scenarios": [],
+  "capacity": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "note": "由模板占位符估算"
+  },
+  "previews": [
+    "previews/01.jpg",
+    "previews/02.jpg",
+    "previews/03.jpg",
+    "previews/04.jpg",
+    "previews/05.jpg",
+    "previews/06.jpg",
+    "previews/07.jpg",
+    "previews/08.jpg",
+    "previews/09.jpg",
+    "previews/10.jpg",
+    "previews/11.jpg",
+    "previews/12.jpg",
+    "previews/13.jpg",
+    "previews/14.jpg",
+    "previews/15.jpg",
+    "previews/16.jpg",
+    "previews/17.jpg",
+    "previews/18.jpg",
+    "previews/19.jpg",
+    "previews/20.jpg",
+    "previews/21.jpg",
+    "previews/22.jpg",
+    "previews/23.jpg",
+    "previews/24.jpg",
+    "previews/25.jpg",
+    "previews/26.jpg",
+    "previews/27.jpg",
+    "previews/28.jpg",
+    "previews/29.jpg",
+    "previews/30.jpg"
+  ],
+  "archetypes": [
+    {
+      "key": "cover",
+      "label": "封面",
+      "track": "direct_clone",
+      "whenToUse": "开场标题页",
+      "sourceSlide": 1
+    },
+    {
+      "key": "divider",
+      "label": "章节过渡",
+      "track": "direct_clone",
+      "whenToUse": "章节过渡",
+      "sourceSlide": 2
+    },
+    {
+      "key": "company_intro",
+      "label": "背景介绍",
+      "track": "slot_fill",
+      "whenToUse": "背景与能力介绍",
+      "sourceSlide": 3
+    },
+    {
+      "key": "architecture",
+      "label": "架构流程",
+      "track": "slot_fill",
+      "whenToUse": "架构/流程/关系图",
+      "sourceSlide": 5
+    },
+    {
+      "key": "ending",
+      "label": "结束页",
+      "track": "direct_clone",
+      "whenToUse": "致谢与联系方式",
+      "sourceSlide": 30
+    }
+  ],
+  "warnings": [],
+  "dark": false,
+  "basePptx": null,
+  "assetVersion": 1
+}

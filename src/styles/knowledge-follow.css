@@ -39,6 +39,23 @@
   color: var(--text-primary);
   word-break: break-word;
 }
+.kf-q-text.is-editable {
+  cursor: text;
+  border-radius: 4px;
+}
+.kf-q-text.is-editable:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--border-color, rgba(0, 0, 0, .25));
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.kf-q-text.is-editing {
+  outline: 1.5px solid var(--primary-color, #3b82f6);
+  outline-offset: 2px;
+  background: var(--bg-secondary, rgba(0, 0, 0, .03));
+  padding: 0 2px;
+  text-decoration: none;
+}
 .kf-answer {
   margin-top: 6px;
   font-size: 12.5px; line-height: 1.65;
@@ -242,3 +259,61 @@
   0%, 100% { background: transparent; }
   25%, 60% { background: var(--primary-light); }
 }
+
+/* ---------- 会议问题清单（统一答复） ---------- */
+.aks-qa-digest:empty { display: none; }
+.aks-digest {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  background: var(--bg-card);
+  border: 0.5px solid var(--border-color);
+  border-radius: 12px;
+}
+.aks-digest-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 10px;
+}
+.aks-digest-title {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  font-size: 13px; font-weight: 650; color: var(--text-primary);
+}
+.aks-digest-count { font-size: 10.5px; font-weight: 500; color: var(--text-tertiary); }
+.aks-digest-stale { font-size: 10.5px; color: var(--warning-color, #ff9500); }
+.aks-digest-regen,
+.aks-digest-state button {
+  flex: none;
+  padding: 4px 11px; border-radius: 8px;
+  font: inherit; font-size: 11px; font-weight: 550;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border: 0.5px solid var(--border-color);
+  cursor: pointer;
+  transition: all .15s ease;
+}
+.aks-digest-regen:hover,
+.aks-digest-state button:hover { color: var(--primary-color); border-color: var(--primary-color); }
+.aks-digest-state { padding: 6px 0; font-size: 12px; color: var(--text-secondary); }
+.aks-digest-state.err { color: var(--danger-color); }
+.aks-digest-item { padding: 10px 0; border-top: 0.5px solid var(--border-color); }
+.aks-digest-item:first-child { padding-top: 0; border-top: 0; }
+.aks-digest-q {
+  display: flex; gap: 8px;
+  font-size: 12.5px; font-weight: 600; line-height: 1.6;
+  color: var(--text-primary);
+}
+.aks-digest-idx {
+  flex: none;
+  display: flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; margin-top: 1px;
+  border-radius: 50%;
+  font-size: 10.5px; font-weight: 650;
+  color: var(--primary-color); background: var(--primary-light);
+}
+.aks-digest-a {
+  margin: 6px 0 0 26px;
+  font-size: 12.5px; line-height: 1.7;
+  color: var(--text-secondary);
+  word-break: break-word;
+  user-select: text;
+}
+.aks-digest-foot { margin-top: 8px; font-size: 10.5px; color: var(--text-tertiary); }

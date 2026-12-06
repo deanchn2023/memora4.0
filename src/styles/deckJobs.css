@@ -1,0 +1,139 @@
+/**
+ * DeckCraft 最近任务（搜索 / 分页 / 每日项目分组）与结果页选区重生成
+ */
+
+/* ---------- 最近任务 ---------- */
+.deck-jobs-head { align-items: flex-end; gap: 12px; }
+.deck-jobs-search { width: 260px; height: 30px; }
+.deck-jobs-search input { font-size: 12px; }
+.deck-jobs-project {
+  margin-bottom: 8px;
+  padding: 2px 8px 6px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 10px;
+  background: var(--bg-card, transparent);
+}
+.deck-jobs-project .deck-jobs-group { margin: 7px 2px 6px; }
+.deck-jobs-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-jobs-group-count {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.deck-jobs-project-items { display: flex; flex-direction: column; gap: 4px; padding-left: 8px; }
+.deck-job-rev {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+}
+.deck-jobs-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-tertiary);
+}
+.deck-jobs-group-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.7;
+}
+.deck-jobs-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.deck-jobs-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.deck-pager-btn { height: 27px; padding: 0 10px; font-size: 11.5px; }
+.deck-jobs-page { font-size: 11px; color: var(--text-tertiary); }
+
+/* ---------- 结果页多选 ---------- */
+.deck-result-pick {
+  position: relative;
+  cursor: pointer;
+  text-align: left;
+  border: 0.5px solid var(--deck-line);
+  background: var(--bg-card, transparent);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.deck-result-pick::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 5px 5px 0 0;
+  background: var(--thumb-accent, var(--accent));
+  opacity: 0.85;
+}
+.deck-result-pick:hover { border-color: var(--deck-line-strong); }
+.deck-result-pick.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft, rgba(0, 113, 227, 0.16));
+}
+.deck-result-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.deck-pick-check {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 50%;
+  font-size: 9px;
+  font-style: normal;
+  color: transparent;
+  background: var(--bg-card, transparent);
+}
+.deck-result-pick.is-selected .deck-pick-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.deck-result-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.deck-result-toolbar .deck-result-tip { margin: 0; flex: 1; min-width: 180px; }
+.deck-result-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.deck-result-tip { margin: 8px 0 0; font-size: 11px; color: var(--text-tertiary); }
+.deck-regen-bar {
+  position: sticky;
+  bottom: 8px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 0.5px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-card);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+}
+.deck-regen-count { font-size: 11px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+.deck-regen-note { flex: 1; min-width: 160px; max-width: 320px; }
+.deck-regen-btn { height: 27px; padding: 0 9px; font-size: 11.5px; white-space: nowrap; }

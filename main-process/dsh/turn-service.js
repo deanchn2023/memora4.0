@@ -14,7 +14,7 @@ const path = require('path');
 const fs = require('fs');
 const { app } = require('electron');
 const { DshRuntime } = require('../../dsh/dshClient');
-const prepare = require('../attachments/prepare');
+const { prepare } = require('../attachments/prepare');
 
 const DSH_TIMEOUT_MS = 20 * 60 * 1000;
 
@@ -339,7 +339,11 @@ function createTurnService(deps) {
     return { active: hadActive };
   }
 
-  return { runTurn, abortTurn, getRuntime, isBusy, getSessionId, resetSession };
+  function isTurnActive() {
+    return !!activeFinish;
+  }
+
+  return { runTurn, abortTurn, getRuntime, isBusy, isTurnActive, getSessionId, resetSession };
 }
 
 module.exports = { createTurnService, DSH_TIMEOUT_MS };

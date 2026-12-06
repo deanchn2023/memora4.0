@@ -53,7 +53,8 @@ const Calendar = {
           else if (view === 'knowledge') { this.renderKnowledgeView(); window.app?._setCurrentViewName?.('knowledge'); }
           else if (view === 'insight') { this.renderInsightView(); window.app?._setCurrentViewName?.('insight'); }
           else if (view === 'doclib') { window.DoclibView?.show(); window.app?._setCurrentViewName?.('doclib'); }
-          else if (view === 'vault') { window.VaultView?.show(); window.app?._setCurrentViewName?.('vault'); }
+          else if (view === 'vault') { window.EngineeringView?.show(); window.app?._setCurrentViewName?.('vault'); }
+          else if (view === 'deck') { (window.MultimediaView || window.DeckView)?.show(); window.app?._setCurrentViewName?.('deck'); }
         }
       });
     });
@@ -86,6 +87,7 @@ const Calendar = {
     document.getElementById('insightView')?.classList.add('hidden');
     document.getElementById('vaultView')?.classList.add('hidden');
     document.getElementById('doclibView')?.classList.add('hidden');
+    document.getElementById('deckView')?.classList.add('hidden');
     document.getElementById('akAudio')?.pause();
     document.getElementById('audioKnowledgeView')?.classList.add('hidden');
     document.getElementById('taskComposeView')?.classList.add('hidden');
@@ -124,6 +126,8 @@ const Calendar = {
     document.getElementById('vaultView')?.classList.add('hidden');
     // 文档库（普通）视图隐藏
     document.getElementById('doclibView')?.classList.add('hidden');
+    // DeckCraft 视图隐藏（任务在主进程继续，返回时恢复进度）
+    document.getElementById('deckView')?.classList.add('hidden');
     // 离开音频知识视图：暂停播放并隐藏（避免残留在新视图下层）
     document.getElementById('akAudio')?.pause();
     document.getElementById('audioKnowledgeView')?.classList.add('hidden');

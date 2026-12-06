@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>优Deck · 高保真原型</title>
+<style>
+  :root {
+    --bg-secondary: #f5f5f7;
+    --bg-card: #ffffff;
+    --bg-glass: rgba(255, 255, 255, 0.72);
+    --bg-tertiary: #ececef;
+    --text-primary: #1d1d1f;
+    --text-secondary: #6e6e73;
+    --text-tertiary: #9a9aa0;
+    --border-light: rgba(0, 0, 0, 0.07);
+    --border-strong: rgba(0, 0, 0, 0.12);
+    --accent: #0071e3;
+    --accent-soft: rgba(0, 113, 227, 0.09);
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 18px;
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.07);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.10);
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+      "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    min-width: 1080px;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
+  input, textarea { font: inherit; color: inherit; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  /* ---------- 应用顶栏（模拟 Memora） ---------- */
+  .app-header {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 0 24px;
+    height: 52px;
+    flex-shrink: 0;
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-bottom: 0.5px solid var(--border-light);
+    position: relative;
+    z-index: 10;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .brand-mark {
+    width: 22px; height: 22px; border-radius: 7px;
+    background: linear-gradient(135deg, #0071e3, #5ac8fa);
+    display: grid; place-items: center;
+    color: #fff; font-size: 12px; font-weight: 700;
+  }
+
+  .view-tabs { display: flex; align-items: center; gap: 2px; }
+
+  .view-tab {
+    padding: 6px 11px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    transition: background 200ms var(--ease), color 200ms var(--ease);
+    white-space: nowrap;
+  }
+  .view-tab:hover { background: rgba(0, 0, 0, 0.045); color: var(--text-primary); }
+  .view-tab.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .header-spacer { flex: 1; }
+
+  .header-actions { display: flex; align-items: center; gap: 8px; }
+
+  .icon-btn {
+    width: 30px; height: 30px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    color: var(--text-secondary);
+    transition: background 160ms var(--ease);
+  }
+  .icon-btn:hover { background: rgba(0, 0, 0, 0.05); color: var(--text-primary); }
+
+  .avatar {
+    width: 26px; height: 26px; border-radius: 50%;
+    background: linear-gradient(135deg, #ffd60a, #ff9f0a);
+    display: grid; place-items: center;
+    font-size: 11px; font-weight: 700; color: #7a4d00;
+  }
+
+  /* ---------- 模块主体 ---------- */
+  .main-view { flex: 1; position: relative; overflow: hidden; }
+
+  .screen {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    background: var(--bg-secondary);
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+  }
+  .screen.active { opacity: 1; transform: none; pointer-events: auto; }
+
+  /* ---------- 模块顶栏 ---------- */
+  .deck-topbar {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 14px 24px;
+    flex-shrink: 0;
+    background: var(--bg-glass);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-bottom: 0.5px solid var(--border-light);
+  }
+
+  .deck-heading { min-width: 0; }
+  .deck-title {
+    font-size: 20px; font-weight: 700; letter-spacing: -0.02em;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .deck-title .beta {
+    font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
+    color: var(--accent); background: var(--accent-soft);
+    padding: 2px 6px; border-radius: 5px;
+  }
+  .deck-subtitle { margin-top: 3px; font-size: 12px; color: var(--text-secondary); }
+
+  .search {
+    width: 220px; height: 32px;
+    display: flex; align-items: center; gap: 7px;
+    padding: 0 10px;
+    background: rgba(0, 0, 0, 0.045);
+    border-radius: 9px;
+    color: var(--text-tertiary);
+    transition: background 160ms var(--ease), box-shadow 160ms var(--ease);
+  }
+  .search:focus-within { background: #fff; box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14); }
+  .search input { flex: 1; border: none; outline: none; background: transparent; font-size: 13px; }
+  .search input::placeholder { color: var(--text-tertiary); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 32px; padding: 0 14px;
+    border-radius: 9px;
+    font-size: 13px; font-weight: 600;
+    transition: transform 140ms var(--ease), background 160ms var(--ease), box-shadow 160ms var(--ease);
+  }
+  .btn:active { transform: scale(0.97); }
+  .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 2px 8px rgba(0, 113, 227, 0.28); }
+  .btn-primary:hover { background: #0077ed; }
+  .btn-ghost { color: var(--text-secondary); }
+  .btn-ghost:hover { background: rgba(0, 0, 0, 0.05); color: var(--text-primary); }
+  .btn-outline { border: 0.5px solid var(--border-strong); background: #fff; color: var(--text-primary); }
+  .btn-outline:hover { background: #fafafa; }
+
+  .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* ---------- 滚动区 ---------- */
+  .deck-body {
+    flex: 1; overflow-y: auto;
+    padding: 22px 24px 32px;
+    scrollbar-width: thin;
+  }
+  .deck-body::-webkit-scrollbar { width: 8px; }
+  .deck-body::-webkit-scrollbar-thumb { background: rgba(0,0,0,.12); border-radius: 4px; }
+
+  .section-head {
+    display: flex; align-items: baseline; gap: 10px;
+    margin: 0 0 12px;
+  }
+  .section-title { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+  .section-hint { font-size: 12px; color: var(--text-tertiary); }
+  .section-action { margin-left: auto; }
+
+  /* ---------- 模板卡片 ---------- */
+  .template-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 30px;
+  }
+
+  .tpl-card {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-xs);
+    border: 0.5px solid var(--border-light);
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 180ms var(--ease), box-shadow 180ms var(--ease);
+    text-align: left;
+  }
+  .tpl-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-sm); }
+
+  .thumb {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: #e9e9ee;
+  }
+  .thumb-inner {
+    position: absolute; inset: 18px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+    padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .ph-line { height: 6px; border-radius: 3px; background: rgba(0, 0, 0, 0.12); }
+  .ph-line.lg { height: 11px; width: 58%; background: rgba(0, 0, 0, 0.22); }
+  .ph-line.md { width: 78%; }
+  .ph-line.sm { width: 46%; }
+  .ph-blocks { display: flex; gap: 6px; margin-top: 4px; flex: 1; }
+  .ph-block { flex: 1; border-radius: 3px; background: rgba(0, 0, 0, 0.08); }
+
+  .thumb-a .thumb-inner { border-top: 3px solid #0a84ff; }
+  .thumb-a .ph-line.lg, .thumb-a .ph-block.accent { background: #0a84ff; opacity: .85; }
+  .thumb-b .thumb-inner { border-top: 3px solid #ff9f0a; }
+  .thumb-b .ph-line.lg, .thumb-b .ph-block.accent { background: #ff9f0a; opacity: .9; }
+  .thumb-c .thumb-inner { border-top: 3px solid #34c759; }
+  .thumb-c .ph-line.lg, .thumb-c .ph-block.accent { background: #34c759; opacity: .85; }
+  .thumb-d .thumb-inner { border-top: 3px solid #1d1d1f; }
+  .thumb-d .ph-line.lg, .thumb-d .ph-block.accent { background: #1d1d1f; opacity: .8; }
+  .thumb-e { background: #1c1c1e; }
+  .thumb-e .thumb-inner { background: #2c2c2e; border-top: 3px solid #64d2ff; }
+  .thumb-e .ph-line { background: rgba(255,255,255,.18); }
+  .thumb-e .ph-line.lg, .thumb-e .ph-block.accent { background: #64d2ff; opacity: .9; }
+  .thumb-e .ph-block { background: rgba(255,255,255,.1); }
+  .thumb-f .thumb-inner { border-top: 3px solid #bf5af2; }
+  .thumb-f .ph-line.lg, .thumb-f .ph-block.accent { background: #bf5af2; opacity: .85; }
+
+  .thumb-watermark {
+    position: absolute;
+    right: 10px; bottom: 8px;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+    color: rgba(0, 0, 0, 0.28);
+    background: rgba(255, 255, 255, 0.72);
+    padding: 2px 6px; border-radius: 5px;
+    backdrop-filter: blur(6px);
+  }
+  .thumb-e .thumb-watermark { color: rgba(255,255,255,.6); background: rgba(0,0,0,.35); }
+
+  .tpl-meta { padding: 12px 14px 13px; }
+  .tpl-name {
+    font-size: 13.5px; font-weight: 620; letter-spacing: -0.01em;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .tpl-sub { margin-top: 4px; font-size: 11.5px; color: var(--text-tertiary); }
+  .tpl-tags { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
+  .tag {
+    font-size: 10.5px; color: var(--text-secondary);
+    background: rgba(0, 0, 0, 0.045);
+    padding: 2px 7px; border-radius: 5px;
+  }
+  .tag.pending { color: #a05a00; background: rgba(255, 159, 10, 0.14); }
+
+  /* 上传卡 */
+  .upload-card {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: var(--radius-md);
+    background: rgba(255, 255, 255, 0.45);
+    min-height: 190px;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 8px;
+    color: var(--text-secondary);
+    transition: border-color 160ms var(--ease), background 160ms var(--ease), transform 180ms var(--ease);
+  }
+  .upload-card:hover { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-2px); }
+  .upload-plus {
+    width: 38px; height: 38px; border-radius: 12px;
+    background: #fff; box-shadow: var(--shadow-xs);
+    display: grid; place-items: center;
+    font-size: 20px; color: var(--accent); font-weight: 300;
+  }
+  .upload-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  .upload-hint { font-size: 11.5px; color: var(--text-tertiary); }
+
+  /* ---------- 详情 ---------- */
+  .detail-wrap {
+    flex: 1; overflow-y: auto;
+    padding: 18px 24px 30px;
+  }
+  .back-link {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 13px; color: var(--text-secondary);
+    padding: 5px 8px; margin-left: -8px; border-radius: 7px;
+    transition: background 160ms var(--ease), color 160ms var(--ease);
+  }
+  .back-link:hover { background: rgba(0,0,0,.05); color: var(--text-primary); }
+
+  .detail-head {
+    display: flex; align-items: center; gap: 12px;
+    margin: 10px 0 16px;
+  }
+  .detail-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .detail-actions { margin-left: auto; display: flex; gap: 8px; }
+
+  .detail-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 18px;
+    align-items: start;
+  }
+
+  .preview-card {
+    background: var(--bg-card);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    border: 0.5px solid var(--border-light);
+    padding: 14px;
+  }
+  .preview-stage {
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    position: relative;
+    background: #ececf1;
+  }
+  .preview-slide {
+    position: absolute; inset: 0;
+    padding: 40px 48px;
+    display: flex; flex-direction: column; gap: 14px;
+    background: #fff;
+  }
+  .preview-slide.dark { background: #1c1c1e; }
+  .preview-slide .ph-line { height: 8px; }
+  .preview-slide .ph-line.lg { height: 22px; width: 46%; margin-bottom: 6px; }
+  .preview-slide .ph-line.md { width: 66%; }
+  .preview-slide .ph-line.sm { width: 38%; }
+  .preview-slide .ph-blocks { margin-top: 10px; gap: 12px; }
+  .preview-slide .ph-block { min-height: 90px; }
+  .preview-foot {
+    margin-top: auto;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; color: var(--text-tertiary);
+  }
+
+  .preview-tools {
+    display: flex; align-items: center; gap: 8px;
+    margin-top: 12px;
+  }
+  .pager {
+    margin-left: auto; display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--text-secondary);
+  }
+  .pager button {
+    width: 26px; height: 26px; border-radius: 7px;
+    display: grid; place-items: center;
+    background: rgba(0,0,0,.04); color: var(--text-secondary);
+  }
+  .pager button:hover { background: rgba(0,0,0,.08); }
+
+  .strip { display: flex; gap: 8px; margin-top: 12px; overflow-x: auto; padding-bottom: 2px; }
+  .strip-item {
+    width: 74px; flex-shrink: 0; aspect-ratio: 16/9;
+    border-radius: 5px; background: #f2f2f6;
+    border: 1.5px solid transparent;
+    display: grid; place-items: center;
+    font-size: 9px; color: var(--text-tertiary);
+    transition: border-color 160ms var(--ease);
+  }
+  .strip-item.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+  .side-card {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-xs);
+    border: 0.5px solid var(--border-light);
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .side-title { font-size: 12px; font-weight: 650; color: var(--text-secondary); letter-spacing: 0.02em; margin-bottom: 10px; }
+
+  .archetype-list { display: flex; flex-direction: column; gap: 7px; }
+  .archetype-row {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px;
+  }
+  .archetype-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--text-tertiary); flex-shrink: 0; }
+  .track {
+    margin-left: auto; font-size: 10px; padding: 1.5px 6px;
+    border-radius: 4px; font-weight: 600;
+  }
+  .track.clone { color: #1f7a3d; background: rgba(52, 199, 89, 0.14); }
+  .track.slot { color: #0b62c4; background: rgba(10, 132, 255, 0.12); }
+  .track.dynamic { color: #8a4b00; background: rgba(255, 159, 10, 0.15); }
+
+  .swatches { display: flex; gap: 6px; }
+  .swatch { width: 26px; height: 26px; border-radius: 7px; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,.08); }
+
+  .kv { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 0; }
+  .kv .k { color: var(--text-tertiary); }
+  .kv .v { color: var(--text-primary); font-weight: 520; }
+
+  /* ---------- 工作台 ---------- */
+  .work-body { flex: 1; overflow-y: auto; padding: 20px 24px 34px; }
+  .work-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+
+  .step {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    border: 0.5px solid var(--border-light);
+    box-shadow: var(--shadow-xs);
+    padding: 16px 18px;
+    margin-bottom: 12px;
+  }
+  .step-head { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+  .step-num {
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center;
+    font-size: 11px; font-weight: 700;
+  }
+  .step-title { font-size: 13px; font-weight: 650; }
+  .step-hint { margin-left: auto; font-size: 11.5px; color: var(--text-tertiary); }
+
+  .chosen-tpl {
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px; border-radius: 9px;
+    background: rgba(0,0,0,.025);
+  }
+  .chosen-thumb {
+    width: 108px; aspect-ratio: 16/9; border-radius: 6px;
+    overflow: hidden; flex-shrink: 0; position: relative;
+    background: #e9e9ee;
+  }
+  .chosen-thumb .thumb-inner { inset: 8px; padding: 6px 8px; gap: 3px; }
+  .chosen-thumb .ph-line { height: 3px; }
+  .chosen-thumb .ph-line.lg { height: 6px; }
+  .chosen-info { min-width: 0; }
+  .chosen-name { font-size: 13px; font-weight: 600; }
+  .chosen-sub { margin-top: 3px; font-size: 11.5px; color: var(--text-tertiary); }
+
+  .dropzone {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 10px;
+    min-height: 108px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    color: var(--text-secondary);
+    transition: border-color 160ms var(--ease), background 160ms var(--ease);
+    cursor: pointer;
+  }
+  .dropzone:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .dropzone-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+  .dropzone-hint { font-size: 11px; color: var(--text-tertiary); }
+
+  .chips { display: flex; gap: 7px; margin-top: 10px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; color: var(--text-secondary);
+    background: rgba(0,0,0,.045);
+    padding: 4px 8px; border-radius: 6px;
+  }
+  .chip .x { color: var(--text-tertiary); font-size: 12px; }
+
+  textarea {
+    width: 100%; min-height: 92px;
+    resize: vertical;
+    border: 0.5px solid var(--border-strong);
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 13px; line-height: 1.55;
+    background: #fcfcfd;
+    outline: none;
+    transition: box-shadow 160ms var(--ease), background 160ms var(--ease);
+  }
+  textarea:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0,113,227,.13); border-color: rgba(0,113,227,.4); }
+  textarea::placeholder { color: var(--text-tertiary); }
+
+  .form-row { display: flex; gap: 10px; margin-top: 10px; }
+  .field { flex: 1; }
+  .field label { display: block; font-size: 11px; color: var(--text-tertiary); margin-bottom: 4px; }
+  .field input {
+    width: 100%; height: 30px; padding: 0 9px;
+    border: 0.5px solid var(--border-strong); border-radius: 8px;
+    background: #fcfcfd; font-size: 12.5px; outline: none;
+  }
+  .field input:focus { background: #fff; box-shadow: 0 0 0 3px rgba(0,113,227,.13); }
+
+  .run-card {
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    border: 0.5px solid var(--border-light);
+    box-shadow: var(--shadow-xs);
+    padding: 16px;
+    position: sticky; top: 0;
+  }
+  .run-title { font-size: 13px; font-weight: 650; margin-bottom: 3px; }
+  .run-sub { font-size: 11.5px; color: var(--text-tertiary); margin-bottom: 14px; }
+  .run-btn { width: 100%; height: 38px; border-radius: 10px; font-size: 13.5px; }
+
+  .progress-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-tertiary); margin: 14px 0 6px; }
+  .progress-track { height: 4px; border-radius: 2px; background: rgba(0,0,0,.07); overflow: hidden; }
+  .progress-fill { height: 100%; width: 38%; border-radius: 2px; background: var(--accent); transition: width 400ms var(--ease); }
+
+  .page-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+  .page-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); }
+  .page-status { width: 14px; height: 14px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; flex-shrink: 0; }
+  .page-status.done { background: rgba(52,199,89,.16); color: #1f7a3d; }
+  .page-status.run { background: var(--accent-soft); color: var(--accent); }
+  .page-status.wait { background: rgba(0,0,0,.06); color: var(--text-tertiary); }
+  .page-track { margin-left: auto; font-size: 9.5px; color: var(--text-tertiary); }
+
+  .run-note { margin-top: 12px; font-size: 10.5px; color: var(--text-tertiary); line-height: 1.5; }
+
+  /* 预览结果卡 */
+  .result-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .result-thumb {
+    aspect-ratio: 16/9; border-radius: 5px;
+    background: #f2f2f6; border: 0.5px solid var(--border-light);
+    display: grid; place-items: center;
+    font-size: 9.5px; color: var(--text-tertiary);
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 应用顶栏 -->
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark">M</span>Memora</div>
+    <nav class="view-tabs">
+      <button class="view-tab">日历</button>
+      <button class="view-tab">记事本</button>
+      <button class="view-tab">知识</button>
+      <button class="view-tab">资产</button>
+      <button class="view-tab">洞察</button>
+      <button class="view-tab">文档库</button>
+      <button class="view-tab active">优Deck</button>
+    </nav>
+    <div class="header-spacer"></div>
+    <div class="header-actions">
+      <button class="icon-btn" title="搜索">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </button>
+      <button class="icon-btn" title="设置">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V22a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H2a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H8a1.7 1.7 0 0 0 1-1.5V2a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V8a1.7 1.7 0 0 0 1.5 1H22a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+      <div class="avatar">M</div>
+    </div>
+  </header>
+
+  <main class="main-view">
+
+    <!-- ============ 1. 模板库 ============ -->
+    <section class="screen active" id="screen-library">
+      <div class="deck-topbar">
+        <div class="deck-heading">
+          <div class="deck-title">优Deck <span class="beta">BETA</span></div>
+          <div class="deck-subtitle">上传一份模板，让豆包拆解成你的专属风格</div>
+        </div>
+        <div class="search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input placeholder="搜索模板" />
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" onclick="go('work')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            新建演示
+          </button>
+        </div>
+      </div>
+
+      <div class="deck-body">
+        <div class="section-head">
+          <div class="section-title">内置模板</div>
+          <div class="section-hint">占位模板 · 上传后由豆包拆解生成真实版式</div>
+        </div>
+
+        <div class="template-grid">
+          <button class="tpl-card" onclick="openDetail('商务提案')">
+            <div class="thumb thumb-a"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block accent"></div><div class="ph-block"></div><div class="ph-block"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">商务提案</div>
+              <div class="tpl-sub">页数待拆解 · 商务 / 汇报</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+
+          <button class="tpl-card" onclick="openDetail('产品发布')">
+            <div class="thumb thumb-b"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block"></div><div class="ph-block accent"></div><div class="ph-block"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">产品发布</div>
+              <div class="tpl-sub">页数待拆解 · 产品 / 营销</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+
+          <button class="tpl-card" onclick="openDetail('学术汇报')">
+            <div class="thumb thumb-c"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block"></div><div class="ph-block"></div><div class="ph-block accent"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">学术汇报</div>
+              <div class="tpl-sub">页数待拆解 · 学术 / 论证</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+
+          <button class="tpl-card" onclick="openDetail('极简黑白')">
+            <div class="thumb thumb-d"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block accent"></div><div class="ph-block"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">极简黑白</div>
+              <div class="tpl-sub">页数待拆解 · 极简 / 通用</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+
+          <button class="tpl-card" onclick="openDetail('科技深色')">
+            <div class="thumb thumb-e"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block"></div><div class="ph-block accent"></div><div class="ph-block"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">科技深色</div>
+              <div class="tpl-sub">页数待拆解 · 科技 / 发布</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+
+          <button class="tpl-card" onclick="openDetail('项目复盘')">
+            <div class="thumb thumb-f"><div class="thumb-inner">
+              <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+              <div class="ph-blocks"><div class="ph-block"></div><div class="ph-block"></div><div class="ph-block accent"></div></div>
+            </div><span class="thumb-watermark">占位</span></div>
+            <div class="tpl-meta">
+              <div class="tpl-name">项目复盘</div>
+              <div class="tpl-sub">页数待拆解 · 复盘 / 总结</div>
+              <div class="tpl-tags"><span class="tag pending">待上传拆解</span><span class="tag">16:9</span></div>
+            </div>
+          </button>
+        </div>
+
+        <div class="section-head">
+          <div class="section-title">我的模板</div>
+          <div class="section-hint">上传 PPTX，豆包会拆出版式、配色与容量红线</div>
+          <div class="section-action">
+            <button class="btn btn-outline">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              上传 PPTX
+            </button>
+          </div>
+        </div>
+
+        <div class="template-grid">
+          <button class="upload-card" onclick="openDetail('新建模板')">
+            <div class="upload-plus">+</div>
+            <div class="upload-title">上传一份 PPT</div>
+            <div class="upload-hint">拆解成你的专属模板 · 约 30 秒</div>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 2. 模板详情 ============ -->
+    <section class="screen" id="screen-detail">
+      <div class="deck-topbar">
+        <button class="back-link" onclick="go('library')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+          返回模板库
+        </button>
+        <div class="deck-heading">
+          <div class="deck-title" id="detail-title">商务提案</div>
+          <div class="deck-subtitle">内置占位模板 · 上传 PPTX 后可替换为真实版式</div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-outline">重新拆解</button>
+          <button class="btn btn-primary" onclick="go('work')">用此模板生成</button>
+        </div>
+      </div>
+
+      <div class="detail-wrap">
+        <div class="detail-grid">
+          <div>
+            <div class="preview-card">
+              <div class="preview-stage">
+                <div class="preview-slide" id="preview-slide">
+                  <div class="ph-line lg"></div>
+                  <div class="ph-line md"></div>
+                  <div class="ph-line sm"></div>
+                  <div class="ph-blocks">
+                    <div class="ph-block accent" style="background:#0a84ff;opacity:.16"></div>
+                    <div class="ph-block"></div>
+                    <div class="ph-block"></div>
+                  </div>
+                  <div class="preview-foot"><span>优Deck · 占位骨架</span><span>01 / 12</span></div>
+                </div>
+              </div>
+              <div class="preview-tools">
+                <div class="pager">
+                  <button onclick="pageBy(-1)">‹</button>
+                  <span id="page-now">1 / 12</span>
+                  <button onclick="pageBy(1)">›</button>
+                </div>
+              </div>
+              <div class="strip" id="strip"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="side-card">
+              <div class="side-title">页型与生成轨道</div>
+              <div class="archetype-list">
+                <div class="archetype-row"><span class="archetype-dot"></span>封面 <span class="track clone">克隆</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>目录 <span class="track slot">填槽</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>章节页 <span class="track clone">克隆</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>两栏内容 <span class="track slot">填槽</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>对比表 <span class="track slot">填槽</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>架构图 <span class="track dynamic">动态</span></div>
+                <div class="archetype-row"><span class="archetype-dot"></span>结尾 <span class="track clone">克隆</span></div>
+              </div>
+            </div>
+
+            <div class="side-card">
+              <div class="side-title">主题色</div>
+              <div class="swatches">
+                <span class="swatch" style="background:#0a84ff"></span>
+                <span class="swatch" style="background:#1d1d1f"></span>
+                <span class="swatch" style="background:#f5f5f7"></span>
+                <span class="swatch" style="background:#ff9f0a"></span>
+                <span class="swatch" style="background:#34c759"></span>
+              </div>
+            </div>
+
+            <div class="side-card">
+              <div class="side-title">规范摘要</div>
+              <div class="kv"><span class="k">标题字体</span><span class="v">待拆解</span></div>
+              <div class="kv"><span class="k">正文字体</span><span class="v">待拆解</span></div>
+              <div class="kv"><span class="k">安全边距</span><span class="v">待拆解</span></div>
+              <div class="kv"><span class="k">对比表容量</span><span class="v">4 列 × 5 行</span></div>
+              <div class="kv"><span class="k">单元格上限</span><span class="v">20 字</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 3. 生成工作台 ============ -->
+    <section class="screen" id="screen-work">
+      <div class="deck-topbar">
+        <button class="back-link" onclick="go('library')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+          返回模板库
+        </button>
+        <div class="deck-heading">
+          <div class="deck-title">用「商务提案」生成</div>
+          <div class="deck-subtitle">模板已选 · 填好素材与需求即可开始</div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" onclick="startRun()">生成 PPT</button>
+        </div>
+      </div>
+
+      <div class="work-body">
+        <div class="work-grid">
+          <div>
+            <div class="step">
+              <div class="step-head"><span class="step-num">1</span><span class="step-title">模板</span><span class="step-hint">可更换</span></div>
+              <div class="chosen-tpl">
+                <div class="chosen-thumb thumb-a"><div class="thumb-inner" style="border-top:2px solid #0a84ff">
+                  <div class="ph-line lg"></div><div class="ph-line md"></div><div class="ph-line sm"></div>
+                </div></div>
+                <div class="chosen-info">
+                  <div class="chosen-name">商务提案</div>
+                  <div class="chosen-sub">占位模板 · 12 页 · 16:9</div>
+                </div>
+                <button class="btn btn-ghost" style="margin-left:auto" onclick="go('library')">更换</button>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-head"><span class="step-num">2</span><span class="step-title">素材</span><span class="step-hint">图片 / 文档 / 表格</span></div>
+              <div class="dropzone">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <div class="dropzone-title">拖拽文件到这里，或点击上传</div>
+                <div class="dropzone-hint">支持图片、PDF、Word、Excel；单个不超过 50MB</div>
+              </div>
+              <div class="chips">
+                <span class="chip">产品架构图.png <span class="x">×</span></span>
+                <span class="chip">Q3 数据.xlsx <span class="x">×</span></span>
+                <span class="chip">需求说明.docx <span class="x">×</span></span>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-head"><span class="step-num">3</span><span class="step-title">需求</span><span class="step-hint">越具体，生成越准</span></div>
+              <textarea placeholder="给谁看、多少页、想讲什么、必须包含哪些数据。例如：给客户汇报 Q3 交付成果，12 页左右，重点讲三个项目的进度与风险，语气专业克制。"></textarea>
+              <div class="form-row">
+                <div class="field"><label>页数</label><input value="12" /></div>
+                <div class="field"><label>受众</label><input value="客户管理层" /></div>
+                <div class="field"><label>语气</label><input value="专业克制" /></div>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-head"><span class="step-num">4</span><span class="step-title">结果</span><span class="step-hint">生成后可单页重做</span></div>
+              <div class="result-grid">
+                <div class="result-thumb">01 封面</div>
+                <div class="result-thumb">02 目录</div>
+                <div class="result-thumb">03 章节</div>
+                <div class="result-thumb">04 内容</div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="run-card">
+            <div class="run-title">生成任务</div>
+            <div class="run-sub">豆包执行 · 克隆 / 填槽 / 动态三轨</div>
+            <button class="btn btn-primary run-btn" onclick="startRun()">开始生成</button>
+
+            <div class="progress-head"><span id="run-state">准备中…</span><span id="run-count">0 / 12</span></div>
+            <div class="progress-track"><div class="progress-fill" id="progress"></div></div>
+
+            <div class="page-list" id="page-list">
+              <div class="page-row"><span class="page-status done">✓</span>01 封面<span class="page-track">克隆</span></div>
+              <div class="page-row"><span class="page-status done">✓</span>02 目录<span class="page-track">填槽</span></div>
+              <div class="page-row"><span class="page-status done">✓</span>03 章节页<span class="page-track">克隆</span></div>
+              <div class="page-row"><span class="page-status run">…</span>04 项目进展<span class="page-track">填槽</span></div>
+              <div class="page-row"><span class="page-status wait">·</span>05 数据对比<span class="page-track">填槽</span></div>
+              <div class="page-row"><span class="page-status wait">·</span>06 架构图<span class="page-track">动态</span></div>
+              <div class="page-row"><span class="page-status wait">·</span>07 风险与规划<span class="page-track">填槽</span></div>
+              <div class="page-row"><span class="page-status wait">·</span>08 结尾<span class="page-track">克隆</span></div>
+            </div>
+
+            <div class="run-note">超限内容会自动拆页；导出后做一次溢出与 Logo 遮挡检查。</div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+  const screens = {
+    library: document.getElementById('screen-library'),
+    detail: document.getElementById('screen-detail'),
+    work: document.getElementById('screen-work'),
+  };
+
+  function go(name) {
+    Object.values(screens).forEach((s) => s.classList.remove('active'));
+    screens[name].classList.add('active');
+    if (name === 'detail') renderStrip();
+  }
+
+  function openDetail(name) {
+    document.getElementById('detail-title').textContent = name;
+    go('detail');
+  }
+
+  // 缩略图条
+  let currentPage = 1;
+  const totalPages = 12;
+  function renderStrip() {
+    const strip = document.getElementById('strip');
+    strip.innerHTML = '';
+    for (let i = 1; i <= totalPages; i++) {
+      const b = document.createElement('button');
+      b.className = 'strip-item' + (i === currentPage ? ' active' : '');
+      b.textContent = String(i).padStart(2, '0');
+      b.onclick = () => { currentPage = i; updatePage(); };
+      strip.appendChild(b);
+    }
+    updatePage();
+  }
+  function pageBy(d) {
+    currentPage = Math.min(totalPages, Math.max(1, currentPage + d));
+    updatePage();
+  }
+  function updatePage() {
+    document.getElementById('page-now').textContent = currentPage + ' / ' + totalPages;
+    const foot = document.querySelector('.preview-foot span:last-child');
+    if (foot) foot.textContent = String(currentPage).padStart(2, '0') + ' / ' + totalPages;
+    document.querySelectorAll('.strip-item').forEach((el, idx) => {
+      el.classList.toggle('active', idx + 1 === currentPage);
+    });
+  }
+
+  // 生成进度演示
+  let running = false;
+  function startRun() {
+    if (running) return;
+    running = true;
+    const fill = document.getElementById('progress');
+    const count = document.getElementById('run-count');
+    const state = document.getElementById('run-state');
+    const rows = Array.from(document.querySelectorAll('#page-list .page-row'));
+    let i = 0;
+    state.textContent = '生成中…';
+    rows.forEach((r) => { r.querySelector('.page-status').className = 'page-status wait'; r.querySelector('.page-status').textContent = '·'; });
+    const timer = setInterval(() => {
+      if (i >= rows.length) {
+        clearInterval(timer);
+        state.textContent = '已完成';
+        count.textContent = totalPages + ' / ' + totalPages;
+        fill.style.width = '100%';
+        running = false;
+        return;
+      }
+      const row = rows[i];
+      const dot = row.querySelector('.page-status');
+      dot.className = 'page-status run'; dot.textContent = '…';
+      if (i > 0) {
+        const prev = rows[i - 1].querySelector('.page-status');
+        prev.className = 'page-status done'; prev.textContent = '✓';
+      }
+      i++;
+      count.textContent = i + ' / ' + totalPages;
+      fill.style.width = Math.round((i / totalPages) * 100) + '%';
+    }, 420);
+  }
+
+  renderStrip();
+</script>
+</body>
+</html>

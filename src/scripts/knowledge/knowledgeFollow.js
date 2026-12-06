@@ -38,6 +38,8 @@
     _queue: [],
     _running: false,
     _guard: null,
+    // 同一场录音（一次 attach 生命周期）复用同一个问答会话（DSH sessionId / 豆包 CLI session_id）；首个问答回填
+    _sessionId: '',
     _noticeFn: null,
     _onAnswersChange: null,
     _onAnswersSaved: null,
@@ -64,6 +66,8 @@
     attach(opts) {
       var o = opts || {};
       this.detach();
+      // 新一轮录音 / 新的详情页：清空上一场的会话，首问再创建
+      this._sessionId = '';
       this._attachOpts = o;
       this._mode = o.mode === 'workspace' ? 'workspace' : 'capture';
       this._recent = [];
@@ -90,6 +94,7 @@
           onCreateTask: (card) => this._createTask(card),
           onRetry: (card) => this._regenerate(card),
           onRegenerate: (card) => this._regenerate(card),
+          onEditQuestion: (card, regenerate) => this._editQuestion(card, regenerate),
           onDelete: (card) => this.deleteAnswer(card),
           onOpenSource: (card, source) => this._openSource(source)
         }
@@ -102,6 +107,7 @@
       this._mode = null;
       this._ctx = null;
       this._recent = [];
+      this._sessionId = '';
       this._attachOpts = null;
       window.KnowledgePanel.detach();
     },
@@ -245,6 +251,10 @@
         onSources: (sources) => window.KnowledgePanel.update(job.id, { sources: sources }),
         onStatus: (status) => window.KnowledgePanel.update(job.id, { status: status }),
         onStream: (answer) => window.KnowledgePanel.update(job.id, { answer: answer })
+      }, {
+        // 同一场录音内复用同一个会话；首问创建后回填，后续问题带上它
+        sessionId: this._sessionId,
+        onSession: (sid) => { this._sessionId = sid; }
       });
       this._finalize(job, res || { status: 'error', error: t('kf.err.dshCall', 'DSH 调用失败') });
     },
@@ -315,13 +325,40 @@
       });
     },
 
+    /** 修改问题：同步内存/旁车；回车提交时直接按新问题重新生成 */
+    _editQuestion(card, regenerate) {
+      var question = String(card && card.question || '').trim();
+      if (!question) return;
+      if (this._mode === 'capture') {
+        var hit = this._captureAnswers.find(a => a.id === card.id);
+        if (hit) hit.question = question;
+        if (this._onAnswersChange) {
+          try { this._onAnswersChange(this.getAnswers('capture')); } catch (_) {}
+        }
+      } else {
+        var E = window.electronAPI;
+        var audioPath = this._ctx?.audioPath;
+        if (E?.audioSegmentsAppendAnswer && audioPath) {
+          E.audioSegmentsAppendAnswer({ audioPath: audioPath, answer: card }).then((res) => {
+            if (res && res.success) {
+              this._workspaceAnswers = Array.isArray(res.answers) ? res.answers : this._workspaceAnswers;
+              if (this._onAnswersSaved) {
+                try { this._onAnswersSaved(this._workspaceAnswers); } catch (_) {}
+              }
+            }
+          }).catch(() => {});
+        }
+      }
+      if (regenerate) this._regenerate(card);
+    },
+
     _contextForCard(card) {
       var list = this._ctx?.utterances || [];
-      if (!list.length) return this._recent.slice(-6);
+      if (!list.length) return this._recent.slice(-3);
       var idx = list.findIndex(u => u.id && u.id === card.utteranceId);
       if (idx < 0) idx = list.findIndex(u => u.startMs === card.startMs);
       if (idx < 0) return [];
-      return list.slice(Math.max(0, idx - 6), idx);
+      return list.slice(Math.max(0, idx - 3), idx);
     },
 
     _locate(card) {

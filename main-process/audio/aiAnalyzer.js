@@ -222,10 +222,26 @@ async function translateSegments(ctx, segments, targetLang) {
   return { success: true, translations };
 }
 
+/** 单句翻译（双击非中文句子时调用），返回 { success, text } */
+async function translateText(ctx, text, targetLang) {
+  const src = String(text || '').trim().slice(0, 4000);
+  if (!src) return { success: false, error: 'empty text' };
+  const system =
+`你是专业翻译。请把用户给出的文本翻译为${targetLang || '中文'}，保持原意与语气。
+只输出合法 JSON，不要解释，不要 markdown 代码块：
+{"text":"译文"}`;
+  const data = await callJson(ctx, 'audio_translate_one', system, src);
+  ctx.incrementAICallCount();
+  const out = String(data.text || '').trim();
+  if (!out) return { success: false, error: 'empty translation' };
+  return { success: true, text: out };
+}
+
 module.exports = {
   analyzeChapters,
   analyzeKeywords,
   translateSegments,
+  translateText,
   localChapters,
   snapChapters,
   chunkLines

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memora · 研发库 · UI 原型</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="components.css">
+<link rel="stylesheet" href="wizard.css">
+<link rel="stylesheet" href="views.css">
+<link rel="stylesheet" href="rdv.css">
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <div class="titlebar-name">Memora</div>
+    <div class="titlebar-center">研发库 · 工程 / 密钥 / 发布配置 / 工程档案</div>
+    <div class="titlebar-right"><span class="conn-dot"></span><span>演示数据 · 本机</span></div>
+  </div>
+
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark">M</div>
+      <div class="brand-name">Memora</div>
+    </div>
+    <nav class="view-tabs" id="viewTabs">
+      <button class="view-tab" data-view="calendar">日历</button>
+      <button class="view-tab" data-view="documents">记事本</button>
+      <button class="view-tab" data-view="knowledge">知识</button>
+      <button class="view-tab" data-view="assets">资产</button>
+      <button class="view-tab" data-view="insight">洞察</button>
+      <button class="view-tab" data-view="deck">Deck</button>
+      <button class="view-tab active" data-view="rdv">研发库</button>
+    </nav>
+    <div class="header-actions">
+      <span class="conn-dot"></span>
+      <span style="font-size:11px;color:var(--text-3)">P0 原型</span>
+      <span class="avatar">我</span>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <section class="view engineering-view" id="rdvView">
+      <aside class="project-sidebar">
+        <div class="sidebar-head">
+          <span class="sidebar-title">工程</span>
+          <button class="sidebar-add" data-action="new-project" title="注册工程" aria-label="注册工程">
+            <svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="sidebar-search">
+          <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="projectSearch" placeholder="搜索工程" autocomplete="off">
+        </div>
+        <div class="project-list" id="projectList"></div>
+        <div class="sidebar-foot" id="sidebarSkill"></div>
+      </aside>
+
+      <div class="engineering-content">
+        <div class="project-header" id="projectHeader"></div>
+        <div class="primary-tabs-bar">
+          <div class="primary-tabs" id="primaryTabs" role="tablist" aria-label="研发库一级标签"></div>
+        </div>
+        <div class="sub-tabs-bar" id="subTabsBar"><div class="sub-tabs" id="subTabs"></div></div>
+        <div class="content-scroll" id="contentScroll">
+          <div id="engineeringPane"><div id="subView"></div></div>
+          <div id="secretsPane" class="hidden"></div>
+          <div id="configPane" class="hidden"></div>
+          <div id="archivePane" class="hidden"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="modalRoot"></div>
+<div id="drawerRoot"></div>
+<div class="toast-wrap" id="toastRoot"></div>
+
+<script src="mock.js"></script>
+<script src="ui.js"></script>
+<script src="state.js"></script>
+<script src="api.js"></script>
+<script src="views/shell.js"></script>
+<script src="views/overview.js"></script>
+<script src="views/releases.js"></script>
+<script src="views/docs.js"></script>
+<script src="views/placeholders.js"></script>
+<script src="views/vault.js"></script>
+<script src="views/config.js"></script>
+<script src="views/archive.js"></script>
+<script src="views/wizard.js"></script>
+<script src="views/wizardActions.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

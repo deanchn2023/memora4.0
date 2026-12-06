@@ -75,13 +75,23 @@
   async function translate(ws, lang) {
     const E = window.electronAPI;
     if (!E?.audioTranslate) return;
-    const targetLang = lang || '英文';
+    // 本场语种非中文时默认翻成中文（原文保留），否则默认英文
+    const segLang = String(ws?._segments?.language || '');
+    const targetLang = lang || (segLang && segLang !== 'zh-CN' ? '中文' : '英文');
     ws._toast('正在翻译为' + targetLang + '…');
     const res = await E.audioTranslate({
       noteId: ws._noteId, targetLang, segments: ws._segments
     });
     if (res?.success) {
-      window.AudioTranscript.setTranslations(res.translations || {});
+      const map = res.translations || {};
+      ws._segments.translations = Object.assign({}, ws._segments.translations || {}, map);
+      window.AudioTranscript.setTranslations(ws._segments.translations);
+      // 批量译文同样持久化，重开工作台仍显示
+      if (E.audioSegmentsSetTranslations && ws._note?.audioPath) {
+        E.audioSegmentsSetTranslations({
+          audioPath: ws._note.audioPath, translations: map
+        }).catch(() => {});
+      }
       ws._toast('已显示' + targetLang + '翻译（原文保留）');
     } else {
       ws._toast('翻译失败：' + (res?.error || '未知错误'));

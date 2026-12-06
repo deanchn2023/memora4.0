@@ -1227,16 +1227,35 @@ const App = {
       target.classList.remove('drop-hover');
       const innerItem = target.querySelector('.category-item');
       if (innerItem) innerItem.classList.remove('drop-hover');
-      const noteId = this._dragNoteId;
+      const sourceId = this._dragNoteId;
+      // 多选拖拽：_dragNoteIds 是整批被拖动的笔记，必须全部改分类而不是只改拖起的那一条
+      const noteIds = (this._dragNoteIds && this._dragNoteIds.length ? this._dragNoteIds : [sourceId]).filter(Boolean);
       const targetCategory = target.dataset.category;
       const oldCategory = this._dragNoteCategory;
-      if (!noteId || !targetCategory || targetCategory === 'all' || targetCategory === oldCategory) return;
+      if (!noteIds.length || !targetCategory || targetCategory === 'all') return;
+      // 每条的原始分类从列表项读取；已在目标分类的跳过，避免无意义写入
+      const moving = noteIds.map(id => {
+        const el = document.querySelector(`.note-item[data-id="${id}"]`);
+        return { id, oldCategory: el?.dataset.category || oldCategory };
+      }).filter(n => n.oldCategory && n.oldCategory !== targetCategory);
+      if (!moving.length) {
+        this._dragNoteId = null;
+        this._dragNoteCategory = null;
+        return;
+      }
       try {
         if (window.electronAPI) {
-          const result = await window.electronAPI.notebookUpdateNote(noteId, { category: targetCategory });
-          if (result.success) {
-            this.showToast(`已移至「${this.getNoteCategoryLabel(targetCategory)}」`, 'success');
-            this._recordClassifyFeedback(noteId, oldCategory, targetCategory);
+          let okCount = 0;
+          for (const item of moving) {
+            const result = await window.electronAPI.notebookUpdateNote(item.id, { category: targetCategory });
+            if (result && result.success) {
+              okCount += 1;
+              this._recordClassifyFeedback(item.id, item.oldCategory, targetCategory);
+            }
+          }
+          if (okCount > 0) {
+            const label = this.getNoteCategoryLabel(targetCategory);
+            this.showToast(okCount > 1 ? `已将 ${okCount} 条笔记移至「${label}」` : `已移至「${label}」`, 'success');
             const activeCat = document.querySelector('.category-item.active')?.dataset.category || 'all';
             this.loadNotes(activeCat);
           }
@@ -4009,8 +4028,8 @@ const App = {
           document.querySelector('.view-tab[data-view="notebook"]')?.click();
           await this.addNote();
         } else if (action === 'voice-note') {
-          document.querySelector('.view-tab[data-view="notebook"]')?.click();
-          await this._startVoiceInput();
+          // 小忆话筒直达「语音速记」，与侧栏话筒 #voiceInputBtn 同一入口
+          window.VoiceCapture?.open();
         }
       } catch (e) {
         console.error('[Pet] pet:open route error:', e);
@@ -4020,7 +4039,7 @@ const App = {
 
   showAIAssistantView() {
     // 隐藏所有主视图（与 calendar.js hideOtherViews 保持一致）
-    const allViews = ['calendarView', 'notebookView', 'knowledgeView', 'documentsView', 'insightView', 'vaultView'];
+    const allViews = ['calendarView', 'notebookView', 'knowledgeView', 'documentsView', 'insightView', 'vaultView', 'deckView'];
     allViews.forEach(id => {
       document.getElementById(id)?.classList.add('hidden');
     });
@@ -4418,9 +4437,10 @@ const App = {
     let res = null;
     try {
       const registry = document.getElementById('dshRegistrySelect')?.value;
+      const version = document.getElementById('dshUpgradeVersion')?.value.trim() || undefined;
       res = await this._dshCallWithBusyConfirm(
         (o) => window.electronAPI.dshUpgrade(o),
-        { registry }
+        { registry, version }
       );
       if (res.cancelled) {
         prog?.classList.add('hidden');
@@ -7386,6 +7406,8 @@ const App = {
     window.electronAPI.asrGetConfig().then(config => {
       // 供应商切换
       this._switchASRProvider(config.provider || 'volcano');
+      // 识别语种（中文/英文/日文/韩文/自动）
+      window.AsrLanguageSetting?.sync?.(config);
 
       // 火山引擎（豆包大模型 2.0，Ark API Key 鉴权）
       const vApiKey = document.getElementById('asrVolcanoApiKey');
@@ -7450,6 +7472,7 @@ const App = {
 
     const config = {
       provider,
+      language: window.AsrLanguageSetting?.get?.() || 'zh-CN',
       volcano: {
         apiKey: document.getElementById('asrVolcanoApiKey')?.value.trim() || '',
       },
@@ -17608,7 +17631,7 @@ ${JSON.stringify(reportData, null, 2)}`;
 
   /** 在主内容区显示任务编辑视图（替代弹窗） */
   _showTaskCompose() {
-    ['calendarView','notebookView','knowledgeView','documentsView','insightView','aiAssistantView','audioKnowledgeView','vaultView','doclibView']
+    ['calendarView','notebookView','knowledgeView','documentsView','insightView','aiAssistantView','audioKnowledgeView','vaultView','doclibView','deckView']
       .forEach(id => document.getElementById(id)?.classList.add('hidden'));
     // 若从音频知识视图进入，暂停其播放
     document.getElementById('akAudio')?.pause();

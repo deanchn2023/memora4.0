@@ -1,0 +1,250 @@
+/* ============ 视频外壳（顶栏 + 内容区） ============ */
+
+.vv-shell {
+  --vv-accent: var(--primary-color, #4F8EF7);
+  --vv-line: var(--border-color, rgba(0, 0, 0, 0.08));
+  --vv-line-strong: rgba(0, 0, 0, 0.14);
+  --vv-card: var(--bg-card, #ffffff);
+  --vv-text: var(--text-primary, #1a1a2e);
+  --vv-muted: var(--text-secondary, #6b7280);
+  --vv-faint: var(--text-tertiary, #9ca3af);
+  --vv-danger: var(--danger-color, #FF3B30);
+  --vv-ease: var(--transition, cubic-bezier(0.23, 1, 0.32, 1));
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-secondary, #f8f9fc);
+  color: var(--vv-text);
+}
+
+[data-theme="dark"] .vv-shell {
+  --vv-line: rgba(255, 255, 255, 0.14);
+  --vv-line-strong: rgba(255, 255, 255, 0.24);
+}
+
+/* ---------- 顶栏 ---------- */
+.vv-topbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+  height: 52px;
+  padding: 0 24px;
+  box-sizing: border-box;
+  background: var(--vv-card);
+  border-bottom: 0.5px solid var(--vv-line);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.vv-heading {
+  min-width: 0;
+}
+
+.vv-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--vv-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vv-subtitle {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--vv-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vv-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ---------- 按钮 ---------- */
+.vv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--vv-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.16s var(--vv-ease),
+    color 0.16s var(--vv-ease),
+    transform 0.14s var(--vv-ease);
+}
+
+.vv-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--vv-text);
+}
+
+.vv-btn:active {
+  transform: scale(0.97);
+}
+
+.vv-btn:focus-visible {
+  outline: 2px solid var(--vv-accent);
+  outline-offset: 2px;
+}
+
+.vv-btn[disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.vv-btn.primary {
+  background: var(--vv-accent);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.vv-btn.primary:hover {
+  color: #ffffff;
+  filter: brightness(1.06);
+}
+
+.vv-btn.ghost {
+  color: var(--vv-muted);
+}
+
+.vv-btn.ghost:hover {
+  color: var(--vv-text);
+}
+
+.vv-back {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--vv-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.16s var(--vv-ease),
+    color 0.16s var(--vv-ease);
+}
+
+.vv-back:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--vv-text);
+}
+
+.vv-back:focus-visible {
+  outline: 2px solid var(--vv-accent);
+  outline-offset: 2px;
+}
+
+/* ---------- 能力状态 pill（未配置 Key 时） ---------- */
+.vv-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 149, 0, 0.14);
+  color: #a35200;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.16s var(--vv-ease);
+}
+
+.vv-cap:hover {
+  background: rgba(255, 149, 0, 0.22);
+}
+
+.vv-cap:focus-visible {
+  outline: 2px solid #ff9500;
+  outline-offset: 2px;
+}
+
+.vv-cap-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff9500;
+  flex-shrink: 0;
+}
+
+/* ---------- 内容区 ---------- */
+.vv-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 24px;
+  box-sizing: border-box;
+}
+
+.vv-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  padding: 40px 24px;
+  font-size: 13px;
+  color: var(--vv-muted);
+  text-align: center;
+}
+
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"] .vv-btn:hover,
+[data-theme="dark"] .vv-back:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .vv-btn.primary {
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .vv-cap {
+  background: rgba(255, 159, 10, 0.18);
+  color: #ffb340;
+}
+
+[data-theme="dark"] .vv-cap:hover {
+  background: rgba(255, 159, 10, 0.26);
+}
+
+[data-theme="dark"] .vv-cap-dot {
+  background: #ffb340;
+}

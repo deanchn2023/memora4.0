@@ -23,6 +23,16 @@ function petThinking(active, source) {
 let asrEngine = null;
 let asrWebContents = null;
 let asrStopping = false; // 停止收尾窗口：期间丢弃迟到的音频块，防止重建 ffmpeg 管道污染末帧
+let asrLanguage = '';    // 本场识别语种（asr:stop 时随结果返回，供旁车落盘）
+
+// 识别语种 → 腾讯云 engineModelType（火山链路仅中英支持实时，其余走 nostream）
+const TENCENT_ENGINE = {
+  'zh-CN': '16k_zh_en',
+  'en-US': '16k_en',
+  'ja-JP': '16k_ja',
+  'ko-KR': '16k_ko',
+  auto: '16k_multi_lang',
+};
 
 function register(deps) {
   ctx = deps || {};
@@ -53,6 +63,7 @@ function register(deps) {
   ipcMain.handle('asr:get-config', async () => {
     return {
       provider: getSetting('asr_provider') || 'volcano',
+      language: getSetting('asr_language') || 'zh-CN',
       volcano: {
         apiKey: getSetting('asr_volcano_apiKey') || '',
       },
@@ -67,6 +78,7 @@ function register(deps) {
 
   ipcMain.handle('asr:set-config', async (event, config) => {
     if (config.provider !== undefined) setSetting('asr_provider', config.provider);
+    if (config.language !== undefined) setSetting('asr_language', config.language);
     if (config.volcano) {
       if (config.volcano.apiKey !== undefined) setSetting('asr_volcano_apiKey', config.volcano.apiKey);
     }
@@ -91,26 +103,39 @@ function register(deps) {
 
     asrWebContents = event.sender;
     const provider = params.provider || getSetting('asr_provider') || 'volcano';
+    // 识别语种：zh-CN / en-US / ja-JP / ko-KR / auto
+    // 火山实时链路仅支持中英及方言；日/韩/自动走流式输入模式（nostream），
+    // 该模式不支持说话人分离，故语种非中英时强制关闭 diarization
+    asrLanguage = String(params.language || getSetting('asr_language') || 'zh-CN');
+    const multilingual = asrLanguage === 'auto' ||
+      (asrLanguage !== 'zh-CN' && asrLanguage !== 'en-US');
     // 说话人分离默认开启；资源包不支持时由下面的降级重连兜底
-    const diarization = getSetting('asr_diarization') !== false;
+    const diarization = !multilingual && getSetting('asr_diarization') !== false;
     let providerConfig;
 
     if (provider === 'volcano') {
       // 优先用 ASR 专用 key，未配置则回退到 LLM 的 Ark API Key（豆包大模型 2.0 语音与 LLM 同一 Key 体系）
       providerConfig = {
         apiKey: getSetting('asr_volcano_apiKey') || getSetting('api_key') || DEFAULT_API_KEY || '',
-        diarization
+        diarization,
+        language: asrLanguage,
       };
       if (!providerConfig.apiKey) {
         return { success: false, error: '火山引擎 ASR 未配置，请在设置中填写 Ark API Key' };
       }
     } else if (provider === 'tencent') {
+      // 腾讯按语种切换识别模型；中文保留用户在设置里选定的模型
+      let engineModelType = getSetting('asr_tencent_engineModelType') || '16k_zh_en';
+      if (asrLanguage !== 'zh-CN' && TENCENT_ENGINE[asrLanguage]) {
+        engineModelType = TENCENT_ENGINE[asrLanguage];
+      }
       providerConfig = {
         appId: (getSetting('asr_tencent_appId') || '').trim(),
         secretId: (getSetting('asr_tencent_secretId') || '').trim(),
         secretKey: (getSetting('asr_tencent_secretKey') || '').trim(),
-        engineModelType: getSetting('asr_tencent_engineModelType') || '16k_zh_en',
-        diarization
+        engineModelType,
+        diarization,
+        language: asrLanguage,
       };
       if (!providerConfig.appId || !providerConfig.secretId || !providerConfig.secretKey) {
         return { success: false, error: '腾讯云 ASR 未配置，请在设置中填写 AppID、SecretID 和 SecretKey' };
@@ -148,7 +173,7 @@ function register(deps) {
       asrEngine = bindEngine(new ASREngine(provider, providerConfig));
       await asrEngine.connect();
       petThinking(true, 'asr'); // 桌面宠物：语音识别中 → 思考态
-      return { success: true, provider, diarization: providerConfig.diarization !== false };
+      return { success: true, provider, diarization: providerConfig.diarization !== false, language: asrLanguage };
     } catch (e) {
       // 资源包未开通说话人分离时，自动去掉该参数重连一次（单说话人降级）
       if (providerConfig.diarization !== false) {
@@ -157,7 +182,7 @@ function register(deps) {
           asrEngine = bindEngine(new ASREngine(provider, { ...providerConfig, diarization: false }));
           await asrEngine.connect();
           petThinking(true, 'asr');
-          return { success: true, provider, diarization: false };
+          return { success: true, provider, diarization: false, language: asrLanguage };
         } catch (e2) {
           asrEngine = null;
           petThinking(false, 'asr');
@@ -214,8 +239,10 @@ function register(deps) {
       const text = await engine.stop();
       // 逐句时间戳：随停止结果一并返回，供渲染进程按 audioPath 落到旁车文件
       const utterances = engine.getUtterances ? engine.getUtterances() : [];
+      // 本场语种：自动模式取 lid 检测结果，显式模式即配置语种
+      const language = (engine.getLanguage && engine.getLanguage()) || asrLanguage;
       asrEngine = null;
-      return { success: true, text: text || engine.getAccumulatedText(), utterances };
+      return { success: true, text: text || engine.getAccumulatedText(), utterances, language };
     } catch (e) {
       asrEngine = null;
       return { success: false, error: e.message };

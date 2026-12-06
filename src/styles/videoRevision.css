@@ -1,0 +1,165 @@
+.vr-overlay {
+  /* 对话框挂在 body 下，需自带视频工作台的 CSS 变量，避免按钮/输入框失去配色 */
+  --vs-accent: var(--vv-accent, var(--primary-color, #0071e3));
+  --vs-card: var(--vv-card, var(--bg-card, #ffffff));
+  --vs-bg: var(--bg-secondary, #f5f5f7);
+  --vs-text: var(--vv-text, var(--text-primary, #1d1d1f));
+  --vs-muted: var(--vv-muted, var(--text-secondary, #6e6e73));
+  --vs-faint: var(--vv-faint, var(--text-tertiary, #9a9aa0));
+  --vs-line-strong: var(--vv-line-strong, rgba(0, 0, 0, 0.14));
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.vr-card {
+  width: min(560px, 100%);
+  border-radius: 14px;
+  padding: 20px;
+  background: var(--vs-surface, #ffffff);
+  border: 1px solid var(--vs-border, rgba(120, 120, 128, 0.2));
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
+}
+
+.vr-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--vs-text-1, #1f2328);
+}
+
+.vr-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--vs-text-2, #5f6368);
+}
+
+.vr-input {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.vr-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #d93025;
+}
+
+.vr-docs {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--vs-line-strong, rgba(0, 0, 0, 0.14));
+}
+
+.vr-docs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vr-docs-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--vs-text, #1f2328);
+}
+
+.vr-docs-hint {
+  margin: 6px 0 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--vs-muted, #5f6368);
+}
+
+.vr-docs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vr-docs-empty {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--vs-bg, #f5f5f7);
+  font-size: 11.5px;
+  color: var(--vs-muted, #5f6368);
+}
+
+.vr-doc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 8px;
+  border-radius: 7px;
+  background: var(--vs-bg, #f5f5f7);
+  font-size: 12px;
+  color: var(--vs-text, #1f2328);
+}
+
+.vr-doc-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-doc-remove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--vs-muted, #5f6368);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.vr-doc-remove:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--vs-text, #1f2328);
+}
+
+.vr-docs-error {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: #d93025;
+}
+
+.vr-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+body.theme-dark .vr-card {
+  background: #1f2024;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+body.theme-dark .vr-title {
+  color: #f0f1f3;
+}
+
+body.theme-dark .vr-hint {
+  color: #a9adb5;
+}
+
+body.theme-dark .vr-error {
+  color: #ff6b6b;
+}

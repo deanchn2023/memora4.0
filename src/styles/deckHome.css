@@ -1,0 +1,157 @@
+/* DeckCraft 首页维护弹窗：品牌包 / 需求片段 */
+.deck-modal-root.hidden { display: none; }
+
+.deck-modal-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(3px);
+}
+
+.deck-modal {
+  width: min(560px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 14px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+}
+
+.deck-modal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 0.5px solid var(--deck-line);
+}
+.deck-modal-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.deck-modal-hint { margin: 4px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--text-tertiary); }
+.deck-modal-close {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.deck-modal-close:hover { background: var(--accent-soft, rgba(0, 113, 227, 0.08)); color: var(--text-primary); }
+
+.deck-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 18px;
+}
+.deck-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 0.5px solid var(--deck-line);
+  background: var(--bg-secondary);
+}
+.deck-modal-note { margin-top: 12px; font-size: 10.5px; line-height: 1.6; color: var(--text-tertiary); }
+
+/* ---------- 品牌包 ---------- */
+.deck-home-presets {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+}
+.deck-home-presets-head { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.deck-home-preset { display: flex; align-items: center; gap: 10px; padding: 8px 0 0; }
+.deck-home-preset + .deck-home-preset { margin-top: 8px; border-top: 0.5px solid var(--deck-line); }
+.deck-home-preset-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.deck-home-preset-main b { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.deck-home-preset-meta { font-size: 10.5px; color: var(--text-tertiary); }
+.deck-home-preset-dots { display: flex; gap: 4px; }
+.deck-home-preset-dots i { width: 14px; height: 14px; border-radius: 4px; border: 0.5px solid rgba(0, 0, 0, 0.12); }
+.deck-home-preset-note { margin-top: 8px; font-size: 10px; line-height: 1.5; color: var(--text-tertiary); }
+.deck-home-logo { display: flex; align-items: center; gap: 12px; }
+.deck-home-logo-box {
+  width: 96px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border: 0.5px dashed var(--deck-line-strong);
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+.deck-home-logo-box.has-logo { border-style: solid; border-color: var(--accent); }
+.deck-home-logo-name {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  text-align: center;
+  word-break: break-all;
+}
+.deck-home-logo-empty { font-size: 10.5px; color: var(--text-tertiary); text-align: center; }
+.deck-home-logo-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.deck-home-logo-hint { width: 100%; font-size: 10px; color: var(--text-tertiary); }
+.deck-home-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.deck-home-field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--text-secondary); }
+.deck-home-colors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.deck-home-color { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--text-secondary); }
+
+/* ---------- 需求片段 ---------- */
+.deck-home-snippet-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
+.deck-home-snippet {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+}
+.deck-home-snippet-text { flex: 1; min-width: 0; }
+.deck-home-snippet-text b { display: block; font-size: 12px; font-weight: 600; }
+.deck-home-snippet-kind {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--accent-soft, rgba(0, 113, 227, 0.08));
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.deck-home-snippet-tools { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.deck-home-snippet-text p {
+  margin: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.deck-home-snippet-add { margin-top: 14px; padding-top: 12px; border-top: 0.5px solid var(--deck-line); }
+.deck-home-snippet-add-head { margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.deck-home-snippet-add textarea { margin-top: 8px; }
+.deck-home-snippet-add-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+
+@media (max-width: 720px) {
+  .deck-home-fields, .deck-home-colors { grid-template-columns: minmax(0, 1fr); }
+  .deck-modal-overlay { padding: 12px; }
+}

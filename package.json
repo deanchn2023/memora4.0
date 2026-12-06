@@ -1,6 +1,6 @@
 {
   "name": "memora",
-  "version": "3.8.0",
+  "version": "3.8.2",
   "description": "Memora Vault - AI驱动的个人记忆与事项管理助手",
   "main": "main.js",
   "bin": {
@@ -154,7 +154,6 @@
       "prompts/**",
       "resources/**",
       "package.json",
-      "node_modules/**",
       "!src/scripts/memory/memories.json",
       "!src/scripts/memory/entity-graph.json",
       "!src/scripts/notebook/notes.json",

@@ -1218,7 +1218,7 @@
     _show() {
       ['calendarView', 'notebookView', 'knowledgeView', 'documentsView',
        'insightView', 'aiAssistantView', 'audioKnowledgeView',
-       'taskComposeView', 'vaultView', 'doclibView'].forEach(id =>
+       'taskComposeView', 'vaultView', 'doclibView', 'deckView'].forEach(id =>
         document.getElementById(id)?.classList.add('hidden'));
       document.getElementById('akAudio')?.pause();
       this.$('noteEditorView').classList.remove('hidden');

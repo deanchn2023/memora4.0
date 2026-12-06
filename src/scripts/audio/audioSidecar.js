@@ -60,7 +60,10 @@
   }
 
   function emptySegments() {
-    return { version: 2, language: 'zh-CN', durationMs: 0, speakers: [], utterances: [], chapters: [], answers: [] };
+    return {
+      version: 2, language: 'zh-CN', durationMs: 0, speakers: [],
+      utterances: [], chapters: [], answers: [], translations: {}
+    };
   }
 
   /** 加载旁车；旁车为空时用正文估算兜底 */
@@ -83,6 +86,8 @@
     seg.speakers = Array.isArray(seg.speakers) ? seg.speakers : [];
     seg.chapters = Array.isArray(seg.chapters) ? seg.chapters : [];
     seg.answers = Array.isArray(seg.answers) ? seg.answers : [];
+    seg.translations = seg.translations && typeof seg.translations === 'object' ? seg.translations : {};
+    seg.qaDigest = seg.qaDigest && Array.isArray(seg.qaDigest.items) ? seg.qaDigest : null;
     return seg;
   }
 
@@ -97,7 +102,10 @@
         speakers: segments.speakers,
         utterances: segments.utterances,
         chapters: segments.chapters,
-        answers: segments.answers || []
+        answers: segments.answers || [],
+        translations: segments.translations || {},
+        // 保存转写/说话人时保留已生成的问题整理结果
+        qaDigest: segments.qaDigest || null
       });
     } catch (e) {
       return { success: false, error: e.message };

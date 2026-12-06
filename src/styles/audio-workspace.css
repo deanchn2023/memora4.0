@@ -244,6 +244,12 @@
 .aks-tab:hover { color: var(--text-primary); background: var(--bg-secondary); }
 .aks-tab.active { color: var(--primary-color); background: var(--primary-light); }
 .aks-tabs-spacer { flex: 1; min-width: 8px; }
+.aks-lang {
+  flex-shrink: 0; font-size: 11.5px; font-weight: 550;
+  color: var(--text-secondary); background: var(--bg-secondary);
+  border: 0.5px solid var(--border-color); border-radius: 20px;
+  padding: 4px 10px; margin-right: 6px; white-space: nowrap;
+}
 .aks-speakers {
   display: flex; align-items: center; gap: 5px;
   overflow-x: auto; max-width: 60%; padding: 2px 0;

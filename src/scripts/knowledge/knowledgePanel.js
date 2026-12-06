@@ -49,6 +49,9 @@
     _actions: {},
     _cards: new Map(),
     _order: [],
+    _boundClick: null,
+    _boundKeydown: null,
+    _boundFocusOut: null,
 
     attach(opts) {
       this.detach();
@@ -61,13 +64,25 @@
       this._actions = o.actions || {};
       if (this._host) {
         this._host.innerHTML = '';
-        this._host.addEventListener('click', this._onClick);
+        this._boundClick = this._onClick.bind(this);
+        this._boundKeydown = this._onKeydown.bind(this);
+        this._boundFocusOut = this._onFocusOut.bind(this);
+        this._host.addEventListener('click', this._boundClick);
+        this._host.addEventListener('keydown', this._boundKeydown);
+        this._host.addEventListener('focusout', this._boundFocusOut);
       }
       this._updateCount();
     },
 
     detach() {
-      if (this._host) this._host.removeEventListener('click', this._onClick);
+      if (this._host) {
+        if (this._boundClick) this._host.removeEventListener('click', this._boundClick);
+        if (this._boundKeydown) this._host.removeEventListener('keydown', this._boundKeydown);
+        if (this._boundFocusOut) this._host.removeEventListener('focusout', this._boundFocusOut);
+      }
+      this._boundClick = null;
+      this._boundKeydown = null;
+      this._boundFocusOut = null;
       this._host = null;
       this._countEl = null;
       this._hintEl = null;
@@ -176,8 +191,12 @@
       var st = el.querySelector('.kf-status');
       st.className = 'kf-status ' + d.status;
       st.textContent = t('kf.status.' + d.status, STATUS_LABEL[d.status] || d.status);
+      var editable = d.status === 'done' || d.status === 'error' || d.status === 'timeout';
       el.querySelector('.kf-question').innerHTML =
-        t('kf.questionPrefix', 'Q：') + nl2br(d.question);
+        '<span class="kf-q-prefix">' + esc(t('kf.questionPrefix', 'Q：')) + '</span>' +
+        '<span class="kf-q-text' + (editable ? ' is-editable' : '') + '"' +
+        (editable ? ' title="' + esc(t('kf.questionEditHint', '点击修改问题，回车重新生成')) + '"' : '') +
+        '>' + esc(d.question) + '</span>';
 
       var ans = el.querySelector('.kf-answer');
       if (d.status === 'error' || d.status === 'timeout' || d.status === 'aborted') {
@@ -189,9 +208,13 @@
         ans.innerHTML = nl2br(d.answer || t('kf.answerEmpty', '资料中未提及。'));
       }
 
+      // 来源只在答案落定后展示：检索先于回答完成，若在「排队中/整理中」就列出，
+      // 会被误认为 AI 已参考这些资料作答；结论为「资料中未提及」时也不展示无关资料
       var src = el.querySelector('.kf-sources');
       var sources = Array.isArray(d.sources) ? d.sources : [];
-      src.innerHTML = sources.length
+      var showSources = d.status === 'done' && sources.length &&
+        String(d.answer || '').indexOf('资料中未提及') < 0;
+      src.innerHTML = showSources
         ? '<span class="kf-src-label">' + t('kf.sourceLabel', '来源') + '</span>' + sources.map((s, i) =>
             '<button type="button" class="kf-src" data-act="source" data-src="' + i + '" title="' +
             esc(s.title || '') + '">' + t('kf.sourceN', '[来源{n}]', { n: i + 1 }) + ' ' +
@@ -218,7 +241,83 @@
       ).join('');
     },
 
+    _questionCard(el) {
+      var cardEl = el && el.closest ? el.closest('.kf-card') : null;
+      var id = cardEl && cardEl.dataset.id;
+      return id ? (this._cards.get(id)?.data || null) : null;
+    },
+
+    _beginQuestionEdit(el, e) {
+      if (!el || el.isContentEditable) return;
+      var data = this._questionCard(el);
+      if (!data) return;
+      if (data.status !== 'done' && data.status !== 'error' && data.status !== 'timeout') return;
+      el.dataset.origin = String(data.question || '');
+      el.contentEditable = 'true';
+      el.classList.add('is-editing');
+      el.focus();
+      try {
+        if (e && typeof e.clientX === 'number' && document.caretRangeFromPoint) {
+          var range = document.caretRangeFromPoint(e.clientX, e.clientY);
+          var sel = window.getSelection();
+          if (range && sel && el.contains(range.startContainer)) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
+      } catch (_) { /* 光标定位失败时落在内容末尾 */ }
+    },
+
+    _commitQuestion(el, regenerate) {
+      if (!el || !el.isContentEditable) return;
+      var data = this._questionCard(el);
+      var origin = el.dataset.origin || '';
+      delete el.dataset.origin;
+      el.contentEditable = 'false';
+      el.classList.remove('is-editing');
+      if (!data) return;
+      var text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text || text === origin) {
+        el.textContent = origin;
+        return;
+      }
+      data.question = text;
+      el.textContent = text;
+      this.update(data.id, { question: text });
+      if (this._actions.onEditQuestion) {
+        this._actions.onEditQuestion(data, !!regenerate);
+      }
+    },
+
+    _onKeydown(e) {
+      var q = e.target && e.target.closest ? e.target.closest('.kf-q-text') : null;
+      if (!q || !q.isContentEditable) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this._commitQuestion(q, true);
+        q.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        q.textContent = q.dataset.origin || '';
+        delete q.dataset.origin;
+        q.contentEditable = 'false';
+        q.classList.remove('is-editing');
+        q.blur();
+      }
+    },
+
+    _onFocusOut(e) {
+      var q = e.target && e.target.closest ? e.target.closest('.kf-q-text') : null;
+      if (!q || !q.isContentEditable) return;
+      this._commitQuestion(q, false);
+    },
+
     _onClick(e) {
+      var q = e.target.closest ? e.target.closest('.kf-q-text') : null;
+      if (q && this._host && this._host.contains(q)) {
+        this._beginQuestionEdit(q, e);
+        return;
+      }
       var btn = e.target.closest('[data-act]');
       if (!btn || !this._host || !this._host.contains(btn)) return;
       var cardEl = btn.closest('.kf-card');

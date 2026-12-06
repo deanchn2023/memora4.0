@@ -47,6 +47,17 @@ const fs = require('fs');
 // 保险库 IPC 收敛层（vault:* 统一注册，不在本文件内联业务逻辑）
 const vaultIPC = require('./src/vault/vault-ipc');
 const { cleanupStaleSessions } = require('./src/vault/tempSession');
+// v4.1 研发库 / 工程中心：台账存储、文档桥、工程密钥、解锁门与闲置锁定
+const engineeringStoreMod = require('./src/engineering/store');
+const engineeringDocsMod = require('./src/engineering/docs');
+const engineeringScannerMod = require('./src/engineering/scanner');
+const engineeringIpc = require('./src/engineering/ipc');
+const projectSecretsStoreMod = require('./src/vault/projectSecretsStore');
+const projectSecretsIpc = require('./src/vault/projectSecretsIpc');
+const globalPasswordsStoreMod = require('./src/vault/globalPasswordsStore');
+const globalPasswordsIpc = require('./src/vault/globalPasswordsIpc');
+const vaultAccessMod = require('./src/vault/vaultAccess');
+const vaultIdleLock = require('./src/vault/vaultIdleLock');
 // 记事本扩展 IPC：附件粘贴 + 文件夹分组
 const notebookExtrasIPC = require('./src/notebookExtras/notebook-extras-ipc');
 // 文档库（普通文档库）IPC：本地扫描 + 笔记附件 + hash + 关联
@@ -124,6 +135,7 @@ const { registerDoubaoIPC } = require('./main-process/ipc/doubao');
 const traePet = require('./main-process/trae/service');
 // 小忆能力扩展（P1 面板 / P2 待办执行 / P3 文件检索）：全部为工厂 + 依赖注入
 const { createTurnService } = require('./main-process/dsh/turn-service');
+const { createVideoMaterialRunner } = require('./main-process/video/materialRunner');
 const { createProviderRoute } = require('./main-process/dsh/provider-route');
 const { DEFAULT_DSH_CONFIG, DSH_PROVIDER_PRESETS, ARK_AGENTPLAN_MODELS } = require('./main-process/dsh/provider-presets');
 const { createSessionQueue } = require('./main-process/pet-agent/session-queue');
@@ -140,6 +152,10 @@ const { registerDoubaoCliIPC } = require('./main-process/ipc/doubao-cli');
 const { createExpertTeam } = require('./main-process/expert-team');
 const { registerExpertTeamIPC } = require('./main-process/ipc/expert-team');
 const { registerKnowledgeIPC } = require('./main-process/ipc/knowledge');
+// DeckCraft：模板库 / 生成任务（deck:*；业务在 main-process/deck/*）
+const { registerDeck } = require('./main-process/deck');
+// 多媒体视频（video:*；业务在 main-process/video/*）
+const { register: registerVideo } = require('./main-process/video');
 const systemActions = require('./main-process/pet-agent/system-actions');
 let petManager = null;
 let expertTeam = null;
@@ -1866,6 +1882,13 @@ function buildTrayMenuTemplate() {
       checked: !!expertTeam && expertTeam.getMode() === 'team',
       enabled: !!expertTeam,
       click: (item) => expertTeam && expertTeam.setMode(item.checked ? 'team' : 'pet'),
+    },
+    {
+      label: '桌宠信息卡',
+      type: 'checkbox',
+      checked: !!expertTeam && expertTeam.isCardsOpen(),
+      enabled: !!expertTeam && expertTeam.getMode() === 'team',
+      click: (item) => expertTeam && expertTeam.toggleCards(item.checked),
     },
     { type: 'separator' },
     { label: '退出', click: () => {
@@ -11020,6 +11043,31 @@ app.whenReady().then(() => {
   notebook = new Notebook();
   console.log('[Notebook] Notebook initialized');
 
+  // v4.1 研发库 / 工程中心：数据层 + IPC + 闲置锁定（getter 延迟取运行态实例）
+  let engStore = null, engDocs = null, projectSecrets = null, vaultAccess = null, engScanner = null, globalPasswords = null;
+  try {
+    engStore = engineeringStoreMod.createEngineeringStore({ userDataPath: app.getPath('userData') });
+    engDocs = engineeringDocsMod.createEngineeringDocs({ getStore: () => engStore, userDataPath: app.getPath('userData') });
+    projectSecrets = projectSecretsStoreMod.createProjectSecretsStore({ getSecureStore: () => vaultIPC.getSecureStore(), audit: engStore.audit });
+    globalPasswords = globalPasswordsStoreMod.createGlobalPasswordsStore({ getSecureStore: () => vaultIPC.getSecureStore(), audit: engStore.audit });
+    vaultAccess = vaultAccessMod.createVaultAccess({ getSecureEngine: () => vaultIPC.getSecureEngine(), audit: engStore.audit });
+    engScanner = engineeringScannerMod.createEngineeringScanner({
+      getStore: () => engStore,
+      getProjectSecrets: () => projectSecrets,
+      getVaultLockState: () => !!(vaultAccess && vaultAccess.isUnlocked()),
+    });
+    engineeringIpc.register({
+      getStore: () => engStore,
+      docs: engDocs,
+      getProjectSecrets: () => projectSecrets,
+      getVaultLockState: () => !!(vaultAccess && vaultAccess.isUnlocked()),
+      scanner: engScanner,
+    });
+    projectSecretsIpc.register({ getVaultAccess: () => vaultAccess, projectSecrets, getStore: () => engStore });
+    globalPasswordsIpc.register({ globalPasswords });
+    vaultIdleLock.startIdleLock({ getSecureStore: () => vaultIPC.getSecureStore(), audit: engStore.audit });
+  } catch (e) { console.error('[Engineering] init error:', e.message); }
+
   // 注册记事本扩展 IPC（附件 + 文件夹）
   try { notebookExtrasIPC.register({ getNotebook: () => notebook }); } catch (e) { console.error('[Notebook] extras IPC register error:', e); }
 
@@ -11095,6 +11143,11 @@ app.whenReady().then(() => {
     },
     getPublicConfig: () => _getPublicConfig(),
     configService,
+    projectStore: engStore,
+    docs: engDocs,
+    projectSecrets,
+    getVaultLockState: () => !!(vaultAccess && vaultAccess.isUnlocked()),
+    scanner: engScanner,
   });
 
   // dsh 自动升级巡检（启动延迟首检 + 每 12 小时巡检；开关缺省视为开启）
@@ -11244,6 +11297,7 @@ app.whenReady().then(() => {
       callLLM: callExpertTeamLLM,
       getTasks: () => (db ? db.getTasks() : []),
       onModeChange: () => refreshTrayPetItem(),
+      onCardsChange: () => refreshTrayPetItem(),
       log: console,
     });
     registerExpertTeamIPC(expertTeam);
@@ -11428,6 +11482,37 @@ app.whenReady().then(() => {
     console.log('[DoubaoCli] IPC initialized');
   } catch (e) {
     console.error('[DoubaoCli] IPC init error:', e);
+  }
+
+  // ─── DeckCraft IPC（模板库 / 生成任务 / 进度广播）───
+  // 队列与 CLI 执行常驻主进程，切换视图或离开页面不中断任务
+  try {
+    registerDeck({
+      getMainWindow: () => mainWindow,
+      getWindows: () => BrowserWindow.getAllWindows(),
+      getUserData: () => app.getPath('userData'),
+      getNotebook: () => notebook
+    });
+    console.log('[Deck] IPC initialized');
+  } catch (e) {
+    console.error('[Deck] IPC init error:', e);
+  }
+
+  // ─── 多媒体视频 IPC（项目数据 / 进度广播；业务在 main-process/video/*）───
+  try {
+    registerVideo({
+      getMainWindow: () => mainWindow,
+      getWindows: () => BrowserWindow.getAllWindows(),
+      getUserData: () => app.getPath('userData'),
+      callAI,
+      getProviderConfig,
+      getBuiltinApiConfig: getAPIConfig,
+      runMaterialTurn: createVideoMaterialRunner({ getTurnService: ensureDshTurn, log: console }),
+      log: console
+    });
+    console.log('[Video] IPC initialized');
+  } catch (e) {
+    console.error('[Video] IPC init error:', e);
   }
 
   // ─── 小忆速记 IPC（知识跟随走豆包 CLI）───

@@ -95,6 +95,44 @@ function register() {
     }
   });
 
+  // 单句翻译结果持久化：按 utteranceId 合并写入 translations（原文不动）
+  ipcMain.handle('audio-segments:set-translations', async (event, payload) => {
+    try {
+      const audioPath = payload?.audioPath;
+      if (!sidecar.isSafeAudioPath(audioPath)) return { success: false, error: 'invalid audioPath' };
+      const raw = sidecar.readSidecar(audioPath);
+      if (!raw) return { success: false, error: 'no sidecar' };
+      const data = store.normalize(raw, { durationMs: raw?.durationMs });
+      const incoming = payload?.translations && typeof payload.translations === 'object'
+        ? payload.translations : {};
+      data.translations = store.cleanTranslations(
+        { ...(data.translations || {}), ...incoming }, data.utterances);
+      sidecar.writeSidecar(audioPath, data);
+      return { success: true, translations: data.translations };
+    } catch (e) {
+      console.error('[AudioSegments] set-translations error:', e.message);
+      return { success: false, error: e.message };
+    }
+  });
+
+  // 会议结束：保存「问题清单 + 统一答复」整理结果
+  ipcMain.handle('audio-segments:set-digest', async (event, payload) => {    try {
+      const audioPath = payload?.audioPath;
+      if (!sidecar.isSafeAudioPath(audioPath)) return { success: false, error: 'invalid audioPath' };
+      const digest = store.cleanDigest(payload?.digest);
+      if (!digest) return { success: false, error: 'empty digest' };
+      const raw = sidecar.readSidecar(audioPath);
+      if (!raw) return { success: false, error: 'no sidecar' };
+      const data = store.normalize(raw, { durationMs: raw?.durationMs });
+      data.qaDigest = digest;
+      sidecar.writeSidecar(audioPath, data);
+      return { success: true, qaDigest: digest };
+    } catch (e) {
+      console.error('[AudioSegments] set-digest error:', e.message);
+      return { success: false, error: e.message };
+    }
+  });
+
   // 删除旁车（删除录音时由渲染层调用）
   ipcMain.handle('audio-segments:delete', async (event, audioPath) => {
     try {

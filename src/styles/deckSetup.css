@@ -1,0 +1,346 @@
+/**
+ * DeckCraft 工作台新交互样式
+ *
+ * 覆盖：大纲复选框、素材用途行、主题色选择、模板切换弹层、AI 优化按钮。
+ * 所有描边/文字颜色走 .deck-view 主题变量，浅色深色都可读。
+ */
+
+.deck-step-head .deck-ai-btn {
+  margin-left: auto;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-radius: 7px;
+}
+
+/* ---------- 需求区「生成配图」 ---------- */
+.deck-step-head .deck-illustration-check {
+  margin: 0 8px 0 auto;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  align-items: center;
+  white-space: nowrap;
+}
+.deck-step-head .deck-illustration-check span { color: var(--text-secondary); }
+.deck-step-head .deck-illustration-check + .deck-ai-btn { margin-left: 0; }
+
+/* ---------- 先生成大纲 ---------- */
+.deck-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 12px 0 4px;
+  padding: 8px 9px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 8px;
+  background: var(--bg-tertiary, rgba(127, 127, 127, 0.06));
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.deck-check input {
+  margin: 1px 0 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.deck-check input:disabled { cursor: default; }
+
+/* ---------- 素材用途 ---------- */
+.deck-materials {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.deck-material-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 8px;
+  background: var(--bg-card, var(--bg-secondary, transparent));
+}
+.deck-material-ext {
+  flex-shrink: 0;
+  width: 34px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.deck-material-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.deck-material-name em {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+.deck-material-role {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+.deck-material-role select {
+  height: 26px;
+  max-width: 116px;
+  padding: 0 6px;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 6px;
+  background: var(--bg-card, var(--bg-secondary, #fff));
+  color: var(--text-primary);
+  font-size: 11px;
+  outline: none;
+}
+.deck-material-x {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.deck-material-x:hover { background: var(--accent-soft); color: var(--accent); }
+.deck-material-hint {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+/* ---------- 主题色 ---------- */
+.deck-theme {
+  position: relative;
+  margin-top: 12px;
+  padding: 10px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: var(--bg-card, transparent);
+}
+.deck-theme-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.deck-theme-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.deck-theme-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 7px;
+  background: var(--bg-card, transparent);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.deck-theme-toggle:hover { border-color: var(--accent); }
+.deck-theme-toggle:disabled { cursor: default; opacity: 0.7; }
+.deck-theme-dots { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.deck-theme-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+[data-theme="dark"] .deck-theme-dot { border-color: rgba(255, 255, 255, 0.22); }
+.deck-theme-current {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deck-theme-caret { flex-shrink: 0; font-size: 10px; color: var(--text-tertiary); }
+.deck-theme-menu {
+  margin-top: 7px;
+  padding: 4px;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 8px;
+  background: var(--bg-card, var(--bg-secondary, #fff));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+  max-height: 232px;
+  overflow: auto;
+}
+.deck-theme-menu.hidden { display: none; }
+.deck-theme-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.deck-theme-option:hover { background: var(--accent-soft); }
+.deck-theme-option.is-active { background: var(--accent-soft); }
+.deck-theme-option-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deck-theme-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 650;
+}
+.deck-theme-tag.ai { background: var(--accent-soft); color: var(--accent); }
+.deck-theme-tag.rec {
+  background: rgba(52, 199, 89, 0.14);
+  color: #248A3D;
+}
+[data-theme="dark"] .deck-theme-tag.rec { color: #30D158; }
+.deck-theme-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.deck-theme-suggest { height: 28px; padding: 0 10px; font-size: 11.5px; }
+.deck-theme-hint {
+  flex: 1;
+  min-width: 160px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+
+/* ---------- 模板切换弹层 ---------- */
+.deck-switch-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(2px);
+}
+.deck-switch-panel {
+  width: min(560px, 92vw);
+  max-height: min(72vh, 620px);
+  display: flex;
+  flex-direction: column;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 14px;
+  background: var(--bg-card, var(--bg-secondary, #fff));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+.deck-switch-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px 10px;
+  border-bottom: 0.5px solid var(--deck-line);
+}
+.deck-switch-head > div:first-child { flex: 1; min-width: 0; }
+.deck-switch-title { font-size: 14px; font-weight: 650; color: var(--text-primary); }
+.deck-switch-hint { margin-top: 3px; font-size: 11px; color: var(--text-tertiary); }
+.deck-switch-list {
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  overflow: auto;
+}
+.deck-switch-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.deck-switch-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.deck-switch-item.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.deck-switch-thumb {
+  flex-shrink: 0;
+  width: 78px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.deck-switch-info { flex: 1; min-width: 0; }
+.deck-switch-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.deck-switch-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.deck-switch-badge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+@media (max-width: 720px) {
+  .deck-switch-list { grid-template-columns: 1fr; }
+}

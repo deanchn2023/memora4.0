@@ -1,0 +1,175 @@
+/**
+ * DeckCraft 个性化区域样式：顶栏大纲复选框、需求模板、片段库
+ */
+
+/* ---------- 顶栏「先生成大纲」 ---------- */
+.deck-head-check {
+  margin: 0;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.deck-head-check input { margin-top: 0; }
+.deck-head-check span { color: var(--text-secondary); }
+
+/* ---------- 需求模板 ---------- */
+.deck-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.deck-presets-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  margin-right: 2px;
+}
+.deck-preset-chip {
+  height: 24px;
+  padding: 0 9px;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 12px;
+  background: var(--bg-card, transparent);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.deck-preset-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft, rgba(0, 113, 227, 0.08));
+}
+
+/* ---------- 需求片段库 ---------- */
+.deck-snippets {
+  margin: 0 0 12px;
+  padding: 9px 10px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+}
+.deck-snippets-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.deck-snippets-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.deck-input {
+  height: 30px;
+  padding: 0 9px;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 8px;
+  background: var(--bg-card, var(--bg-secondary, transparent));
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.deck-input::placeholder { color: var(--text-tertiary); }
+.deck-snippet-name { flex: 1; min-width: 140px; max-width: 240px; }
+.deck-snippet-save { height: 28px; padding: 0 10px; font-size: 11.5px; }
+.deck-snippet-list { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.deck-snippets-empty { font-size: 11px; color: var(--text-tertiary); }
+.deck-snippet {
+  display: inline-flex;
+  align-items: center;
+  border: 0.5px solid var(--deck-line-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-card, transparent);
+}
+.deck-snippet-apply {
+  height: 24px;
+  padding: 0 4px 0 9px;
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.deck-snippet-apply:hover { color: var(--accent); }
+.deck-snippet-del {
+  width: 20px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.deck-snippet-del:hover { color: #ff453a; }
+
+/* ---------- 品牌包 ---------- */
+.deck-brand {
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+}
+.deck-brand-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.deck-brand-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.deck-brand-hint { font-size: 10.5px; color: var(--text-tertiary); }
+.deck-brand-save { margin-left: auto; height: 26px; padding: 0 9px; font-size: 11.5px; }
+.deck-brand-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.deck-brand-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.deck-brand-field span { font-size: 10.5px; color: var(--text-tertiary); }
+.deck-brand-field select,
+.deck-brand-field input { width: 100%; min-width: 0; }
+.deck-brand-note { margin-top: 6px; font-size: 10.5px; color: var(--text-tertiary); }
+
+/* ---------- 视觉与技能折叠区 ---------- */
+.deck-advanced {
+  margin-top: 4px;
+  border: 0.5px solid var(--deck-line);
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+  /* 不用 overflow: hidden，否则技能下拉会被折叠区裁剪 */
+  overflow: visible;
+}
+.deck-advanced-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8.5px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.deck-advanced-head:hover { background: var(--accent-soft, rgba(0, 113, 227, 0.06)); }
+.deck-advanced-title { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.deck-advanced-sum {
+  flex: 1;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deck-advanced-caret { flex-shrink: 0; font-size: 11px; color: var(--text-tertiary); transition: transform 160ms var(--ease, ease); }
+.deck-advanced.is-open .deck-advanced-caret { transform: rotate(180deg); }
+.deck-advanced-body { padding: 0 10px 10px; }
+.deck-advanced-body .deck-theme { margin-top: 0; }
+.deck-advanced-note { margin-top: 8px; font-size: 10.5px; line-height: 1.5; color: var(--text-tertiary); }
+.deck-advanced-body .deck-brand:last-child,
+.deck-advanced-body .deck-skill:last-child { margin-bottom: 0; }
+
+@media (max-width: 900px) {
+  .deck-brand-grid { grid-template-columns: 1fr; }
+}

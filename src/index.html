@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob:; connect-src http: https: wss:; font-src 'self' data:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' data: blob: http: https:; connect-src http: https: wss:; font-src 'self' data:;">
   <title>Memora Vault</title>
   <link rel="stylesheet" href="styles/main.css">
   <link rel="stylesheet" href="styles/components.css">
@@ -21,7 +21,28 @@
   <link rel="stylesheet" href="styles/voice-asr.css">
   <link rel="stylesheet" href="styles/performance.css">
   <link rel="stylesheet" href="styles/vault.css">
+  <link rel="stylesheet" href="styles/engineering.css">
+  <link rel="stylesheet" href="styles/engineering-passwords.css">
   <link rel="stylesheet" href="styles/doclibPanels.css">
+  <link rel="stylesheet" href="styles/deck.css">
+  <link rel="stylesheet" href="styles/deckWorkbench.css">
+  <link rel="stylesheet" href="styles/deckSetup.css">
+  <link rel="stylesheet" href="styles/deckPersonal.css">
+  <link rel="stylesheet" href="styles/deckHome.css">
+  <link rel="stylesheet" href="styles/deckTemplateEdit.css">
+  <link rel="stylesheet" href="styles/deckJobs.css">
+  <link rel="stylesheet" href="styles/deckLearn.css">
+  <link rel="stylesheet" href="styles/deckPreview.css">
+  <link rel="stylesheet" href="styles/multimedia.css">
+  <link rel="stylesheet" href="styles/videoShell.css">
+  <link rel="stylesheet" href="styles/videoList.css">
+  <link rel="stylesheet" href="styles/videoStudio.css">
+  <link rel="stylesheet" href="styles/videoSteps.css">
+  <link rel="stylesheet" href="styles/videoMaterials.css">
+  <link rel="stylesheet" href="styles/videoRevision.css">
+  <link rel="stylesheet" href="styles/videoProduction.css">
+  <link rel="stylesheet" href="styles/videoQa.css">
+  <link rel="stylesheet" href="styles/videoDelivery.css">
   <link rel="stylesheet" href="styles/audioKnowledgeExtras.css">
   <link rel="stylesheet" href="styles/audio-workspace.css">
   <link rel="stylesheet" href="styles/voice-capture.css">
@@ -47,7 +68,7 @@
   <script src="scripts/relationship.js"></script>
   <script src="scripts/voice-recorder.js"></script>
 </head>
-<body>
+<body class="hide-explore-tabs">
   <div id="app">
     <div class="titlebar">
       <div class="titlebar-drag">
@@ -81,8 +102,9 @@
           <button class="view-tab" data-view="knowledge" data-i18n="nav.knowledge">知识</button>
           <button class="view-tab" data-view="documents" data-i18n="nav.documents">资产</button>
           <button class="view-tab" data-view="insight" data-i18n="nav.insight">洞察</button>
-          <button class="view-tab" data-view="doclib" data-i18n="nav.doclib">文档库</button>
-          <button class="view-tab view-tab-vault" data-view="vault" data-i18n="nav.safe">保险箱</button>
+          <button class="view-tab" data-view="deck" data-i18n="nav.deck">多媒体</button>
+          <button class="view-tab" data-view="doclib" data-i18n="nav.doclib" style="display:none">文档库</button>
+          <button class="view-tab view-tab-vault" data-view="vault" data-i18n="nav.rdvault">研发库</button>
         </div>
         <div class="date-navigator">
           <button class="nav-btn" id="prevDate">◀</button>
@@ -213,6 +235,7 @@
 <div class="vault-view doclib-view hidden" id="doclibView">
   <div class="doclib-panel" id="doclibPanel"></div>
 </div>
+<div class="deck-view hidden" id="deckView"></div>
 <div class="vault-view hidden" id="vaultView">
   <div class="vault-topbar">
     <div class="vault-heading">
@@ -2468,6 +2491,9 @@
               <input type="checkbox" id="dshAutoUpgrade" checked style="margin-top:2px;">
               <span data-i18n="dsh.runtime.autoUpgrade">自动升级 dsh（每日巡检镜像源，发现新版本在工作台空闲时自动安装，默认开启）</span>
             </label>
+            <div class="form-row" style="margin-top: 10px;">
+              <input type="text" id="dshUpgradeVersion" style="flex: 1;" data-i18n-placeholder="dsh.runtime.versionPlaceholder" placeholder="指定版本（留空为最新稳定版，如 0.2.3-alpha.2）"/>
+            </div>
             <div class="dsh-upgrade-actions">
               <button class="btn primary" id="dshUpgradeBtn" data-i18n="dsh.runtime.upgrade">一键升级</button>
               <button class="btn secondary" id="dshRestoreBuiltinBtn" data-i18n="dsh.runtime.restorePrevious">还原最近版本</button>
@@ -3250,6 +3276,21 @@
                 <button class="btn asr-provider-btn active" data-provider="volcano" id="asrProviderVolcano">🌋 火山引擎</button>
                 <button class="btn asr-provider-btn" data-provider="tencent" id="asrProviderTencent">🐧 腾讯云</button>
               </div>
+            </div>
+
+            <!-- 识别语种 -->
+            <div class="form-group" style="margin-bottom:20px;">
+              <label for="asrLanguage" style="display:block;margin-bottom:8px;font-weight:600;">识别语种</label>
+              <select id="asrLanguage" style="width:100%;">
+                <option value="zh-CN">中文（推荐，支持说话人分离）</option>
+                <option value="en-US">英语（支持说话人分离）</option>
+                <option value="ja-JP">日语（约 15 秒出结果，不支持说话人分离）</option>
+                <option value="ko-KR">韩语（约 15 秒出结果，不支持说话人分离）</option>
+                <option value="auto">自动识别（多语种混说，不支持说话人分离）</option>
+              </select>
+              <small style="color:var(--text-tertiary);display:block;margin-top:4px;">
+                火山引擎：中文/英文走实时流式并支持说话人分离；日/韩/自动走流式输入模式（按段返回）。腾讯云按语种自动切换识别模型。
+              </small>
             </div>
 
             <!-- 火山引擎配置 -->
@@ -4038,6 +4079,69 @@ memora mcp                             # 直接以 MCP stdio server 启动</code
 <script src="scripts/app-ai-tasks.js"></script>
 <script src="scripts/app-clipboard-dialog.js"></script>
 <script src="scripts/doclib/doclibPanelsUtil.js"></script>
+<script src="scripts/deck/deckI18nEn.js"></script>
+<script src="scripts/deck/deckI18n.js"></script>
+<script src="scripts/deck/deckApi.js"></script>
+<script src="scripts/deck/deckJobs.js"></script>
+<script src="scripts/deck/deckPresetsData.js"></script>
+<script src="scripts/deck/deckPresets.js"></script>
+<script src="scripts/deck/deckSnippets.js"></script>
+<script src="scripts/deck/deckHome.js"></script>
+<script src="scripts/deck/deckRegen.js"></script>
+<script src="scripts/deck/deckLibrary.js"></script>
+<script src="scripts/deck/deckDetail.js"></script>
+<script src="scripts/deck/deckTemplateEdit.js"></script>
+<script src="scripts/deck/deckSkill.js"></script>
+<script src="scripts/deck/deckLinks.js"></script>
+<script src="scripts/deck/deckPaste.js"></script>
+<script src="scripts/deck/deckVoice.js"></script>
+<script src="scripts/deck/deckLearnTargets.js"></script>
+<script src="scripts/deck/deckLearn.js"></script>
+<script src="scripts/deck/deckFeedback.js"></script>
+<script src="scripts/deck/deckVersion.js"></script>
+<script src="scripts/deck/deckOutline.js"></script>
+<script src="scripts/deck/deckChrome.js"></script>
+<script src="scripts/deck/deckMaterials.js"></script>
+<script src="scripts/deck/deckTheme.js"></script>
+<script src="scripts/deck/deckOptimize.js"></script>
+<script src="scripts/deck/deckAdvanced.js"></script>
+<script src="scripts/deck/deckTemplateSwitch.js"></script>
+<script src="scripts/deck/deckWorkbench.js"></script>
+<script src="scripts/deck/deckPreview.js"></script>
+<script src="scripts/deck/deckActions.js"></script>
+<script src="scripts/deck/deckBind.js"></script>
+<script src="scripts/multimedia/multimediaView.js"></script>
+<script src="scripts/deck/deckView.js"></script>
+<script src="scripts/multimedia/videoI18nEn.js"></script>
+<script src="scripts/multimedia/videoI18n.js"></script>
+<script src="scripts/multimedia/videoI18nExtra.js"></script>
+<script src="scripts/multimedia/videoApi.js"></script>
+<script src="scripts/multimedia/videoStore.js"></script>
+<script src="scripts/multimedia/videoView.js"></script>
+<script src="scripts/multimedia/videoLibrary.js"></script>
+<script src="scripts/multimedia/videoStudio.js"></script>
+<script src="scripts/multimedia/videoMaterialsDigest.js"></script>
+<script src="scripts/multimedia/videoIntakeActions.js"></script>
+<script src="scripts/multimedia/videoIntakeMaterials.js"></script>
+<script src="scripts/multimedia/videoIntakeVoice.js"></script>
+<script src="scripts/multimedia/videoIntake.js"></script>
+<script src="scripts/multimedia/videoConcepts.js"></script>
+<script src="scripts/multimedia/videoSample.js"></script>
+<script src="scripts/multimedia/videoScriptSceneHtml.js"></script>
+<script src="scripts/multimedia/videoScript.js"></script>
+<script src="scripts/multimedia/videoProductionModel.js"></script>
+<script src="scripts/multimedia/videoRevisionDialog.js"></script>
+<script src="scripts/multimedia/videoProductionHtml.js"></script>
+<script src="scripts/multimedia/videoProductionOptions.js"></script>
+<script src="scripts/multimedia/videoProductionProgress.js"></script>
+<script src="scripts/multimedia/videoProductionMedia.js"></script>
+<script src="scripts/multimedia/videoProduction.js"></script>
+<script src="scripts/multimedia/videoQaDetailI18n.js"></script>
+<script src="scripts/multimedia/videoQa.js"></script>
+<script src="scripts/multimedia/videoDeliveryModel.js"></script>
+<script src="scripts/multimedia/videoDeliveryHtml.js"></script>
+<script src="scripts/multimedia/videoDelivery.js"></script>
+<script src="scripts/multimedia/videoProductionResult.js"></script>
 <script src="scripts/doclib/doclibView.js"></script>
 <script src="scripts/doclib/doclibGraph.js"></script>
 <script src="scripts/doclib/doclibSearchPanel.js"></script>
@@ -4045,6 +4149,25 @@ memora mcp                             # 直接以 MCP stdio server 启动</code
 <script src="scripts/doclib/doclibDedupePanel.js"></script>
 <script src="scripts/doclib/doclibOrganizeWizard.js"></script>
 <script src="scripts/vault/vaultView.js"></script>
+<script src="scripts/engineering/engineeringI18n.js"></script>
+<script src="scripts/engineering/engineeringApi.js"></script>
+<script src="scripts/engineering/engineeringState.js"></script>
+<script src="scripts/engineering/engineeringUi.js"></script>
+<script src="scripts/engineering/engineeringModals.js"></script>
+<script src="scripts/engineering/engineeringView.js"></script>
+<script src="scripts/engineering/overview.js"></script>
+<script src="scripts/engineering/releaseView.js"></script>
+<script src="scripts/engineering/releaseForm.js"></script>
+<script src="scripts/engineering/docsView.js"></script>
+<script src="scripts/engineering/specTaskView.js"></script>
+<script src="scripts/engineering/codeSearchView.js"></script>
+<script src="scripts/engineering/secretsView.js"></script>
+<script src="scripts/engineering/secretsGate.js"></script>
+<script src="scripts/engineering/globalSecretsView.js"></script>
+<script src="scripts/engineering/globalSecretsImport.js"></script>
+<script src="scripts/engineering/globalPasswordsView.js"></script>
+<script src="scripts/engineering/releaseConfigView.js"></script>
+<script src="scripts/engineering/projectArchiveView.js"></script>
 <script src="scripts/notes/notePasteLinks.js"></script>
 <script src="scripts/notes/noteMediaGuard.js"></script>
 <script src="scripts/notes/noteCompose.js"></script>
@@ -4066,13 +4189,19 @@ memora mcp                             # 直接以 MCP stdio server 启动</code
 <script src="scripts/audio/audioSummary.js"></script>
 <script src="scripts/audio/audioExport.js"></script>
 <script src="scripts/audio/audioWorkspaceActions.js"></script>
+<script src="scripts/audio/audioTranslate.js"></script>
+<script src="scripts/audio/voiceQaDigest.js"></script>
 <script src="scripts/audio/audioQaHistory.js"></script>
 <script src="scripts/audio/audioWorkspace.js"></script>
 <script src="scripts/audio/audioTaskRef.js"></script>
 <script src="scripts/voice/voiceCaptureDom.js"></script>
 <script src="scripts/voice/voiceCaptureSession.js"></script>
 <script src="scripts/voice/voiceCaptureSave.js"></script>
+<script src="scripts/voice/voiceCaptureTranslate.js"></script>
+<script src="scripts/voice/voiceCaptureEdit.js"></script>
 <script src="scripts/voice/voiceCapture.js"></script>
+<script src="scripts/voice/asrLanguageSetting.js"></script>
+<script src="scripts/voice/voiceLanguagePicker.js"></script>
 <script src="scripts/dshPrefill.js"></script>
 <script src="scripts/localeConfigBridge.js"></script>
 <script src="scripts/configOverview.js"></script>

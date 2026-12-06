@@ -774,6 +774,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 知识跟随问答：按 id upsert / 删除（旁车 answers 字段）
   audioSegmentsAppendAnswer: (payload) => ipcRenderer.invoke('audio-segments:append-answer', payload),
   audioSegmentsDeleteAnswer: (payload) => ipcRenderer.invoke('audio-segments:delete-answer', payload),
+  // 会议结束：问题清单 + 统一答复
+  audioSegmentsSetDigest: (payload) => ipcRenderer.invoke('audio-segments:set-digest', payload),
+  // 单句译文持久化（{ audioPath, translations: { utteranceId: 译文 } }）
+  audioSegmentsSetTranslations: (payload) => ipcRenderer.invoke('audio-segments:set-translations', payload),
 
   // 语音工作台（波形 / 导出 / 片段 / AI 章节关键词 / 翻译）
   audioWaveform: (payload) => ipcRenderer.invoke('audio:waveform', payload),
@@ -781,6 +785,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   audioClip: (payload) => ipcRenderer.invoke('audio:clip', payload),
   audioAnalyze: (payload) => ipcRenderer.invoke('audio:analyze', payload),
   audioTranslate: (payload) => ipcRenderer.invoke('audio:translate', payload),
+  audioTranslateOne: (payload) => ipcRenderer.invoke('audio:translate-one', payload),
 
   // ===== v3.1 多任务并发 =====
   // 任务生命周期管理
@@ -833,6 +838,106 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const f = (_e, p) => cb(p);
       ipcRenderer.on('vault:import-progress', f);
       return () => ipcRenderer.removeListener('vault:import-progress', f);
+    }
+  },
+  // ===== v4.1 研发库 / 工程中心 =====
+  engineering: {
+    projects: {
+      list: () => ipcRenderer.invoke('engineering:projects:list'),
+      add: (data) => ipcRenderer.invoke('engineering:projects:add', data || {}),
+      remove: (data) => ipcRenderer.invoke('engineering:projects:remove', data || {}),
+      clear: () => ipcRenderer.invoke('engineering:projects:clear'),
+      pickFolder: () => ipcRenderer.invoke('engineering:projects:pick-folder'),
+      scan: (data) => ipcRenderer.invoke('engineering:projects:scan', data || {}),
+      scanEnv: () => ipcRenderer.invoke('engineering:projects:scan-env'),
+      resolve: (data) => ipcRenderer.invoke('engineering:projects:resolve', data || {}),
+      update: (data) => ipcRenderer.invoke('engineering:projects:update', data || {})
+    },
+    releases: {
+      list: (data) => ipcRenderer.invoke('engineering:releases:list', data || {}),
+      get: (data) => ipcRenderer.invoke('engineering:releases:get', data || {}),
+      save: (data) => ipcRenderer.invoke('engineering:releases:save', data || {})
+    },
+    docs: {
+      list: (data) => ipcRenderer.invoke('engineering:docs:list', data || {}),
+      import: (data) => ipcRenderer.invoke('engineering:docs:import', data || {}),
+      read: (data) => ipcRenderer.invoke('engineering:docs:read', data || {}),
+      open: (data) => ipcRenderer.invoke('engineering:docs:open', data || {}),
+      reveal: (data) => ipcRenderer.invoke('engineering:docs:reveal', data || {}),
+      remove: (data) => ipcRenderer.invoke('engineering:docs:remove', data || {})
+    },
+    secrets: {
+      status: () => ipcRenderer.invoke('engineering:secrets:status'),
+      setup: (data) => ipcRenderer.invoke('engineering:secrets:setup', data || {}),
+      unlock: (data) => ipcRenderer.invoke('engineering:secrets:unlock', data || {}),
+      touchid: () => ipcRenderer.invoke('engineering:secrets:touchid'),
+      lock: () => ipcRenderer.invoke('engineering:secrets:lock'),
+      list: (data) => ipcRenderer.invoke('engineering:secrets:list', data || {}),
+      get: (data) => ipcRenderer.invoke('engineering:secrets:get', data || {}),
+      save: (data) => ipcRenderer.invoke('engineering:secrets:save', data || {}),
+      overview: () => ipcRenderer.invoke('engineering:secrets:overview'),
+      update: (data) => ipcRenderer.invoke('engineering:secrets:update', data || {}),
+      import: (data) => ipcRenderer.invoke('engineering:secrets:import', data || {}),
+      remove: (data) => ipcRenderer.invoke('engineering:secrets:delete', data || {}),
+      exportJson: (data) => ipcRenderer.invoke('engineering:secrets:export-json', data || {}),
+      audit: (data) => ipcRenderer.invoke('engineering:secrets:audit', data || {})
+    },
+    passwords: {
+      list: () => ipcRenderer.invoke('engineering:passwords:list'),
+      preview: (data) => ipcRenderer.invoke('engineering:passwords:preview', data || {}),
+      import: (data) => ipcRenderer.invoke('engineering:passwords:import', data || {}),
+      remove: (data) => ipcRenderer.invoke('engineering:passwords:remove', data || {}),
+      pickCsv: () => ipcRenderer.invoke('engineering:passwords:pick-csv'),
+      exportCsv: () => ipcRenderer.invoke('engineering:passwords:export-csv'),
+      audit: (data) => ipcRenderer.invoke('engineering:passwords:audit', data || {})
+    },
+    audit: {
+      list: (data) => ipcRenderer.invoke('engineering:audit:list', data || {})
+    }
+  },
+  deck: {
+    status: () => ipcRenderer.invoke('deck:status'),
+    listTemplates: () => ipcRenderer.invoke('deck:list-templates'),
+    getTemplate: (id) => ipcRenderer.invoke('deck:get-template', { id }),
+    importTemplate: (learnTargets) => ipcRenderer.invoke('deck:import-template', { learnTargets: Array.isArray(learnTargets) ? learnTargets : [] }),
+    importTemplatePath: (path, learnTargets) => ipcRenderer.invoke('deck:import-template-from-path', { path, learnTargets: Array.isArray(learnTargets) ? learnTargets : [] }),
+    deleteTemplate: (id) => ipcRenderer.invoke('deck:delete-template', { id }),
+    reanalyzeTemplate: (id, learnTargets) => ipcRenderer.invoke('deck:reanalyze-template', { id, learnTargets: Array.isArray(learnTargets) ? learnTargets : [] }),
+    pickMaterials: () => ipcRenderer.invoke('deck:pick-materials'),
+    addMaterials: (paths) => ipcRenderer.invoke('deck:add-materials', { paths: Array.isArray(paths) ? paths : [] }),
+    listSkills: (refresh) => ipcRenderer.invoke('deck:list-skills', { refresh: !!refresh }),
+    saveFeedback: (jobId, text, rating, includeDeck) => ipcRenderer.invoke('deck:save-feedback', { jobId, text, rating, includeDeck: !!includeDeck }),
+    pickLearningTarget: () => ipcRenderer.invoke('deck:pick-learning-target'),
+    startLearning: (payload) => ipcRenderer.invoke('deck:start-learning', payload || {}),
+    continueLearning: (payload) => ipcRenderer.invoke('deck:continue-learning', payload || {}),
+    stopLearning: (jobId) => ipcRenderer.invoke('deck:stop-learning', { jobId }),
+    openLearningLog: (jobId) => ipcRenderer.invoke('deck:open-learning-log', { jobId }),
+    setFinalVersion: (id) => ipcRenderer.invoke('deck:set-final-version', { id }),
+    generate: (payload) => ipcRenderer.invoke('deck:generate', payload || {}),
+    createOutline: (payload) => ipcRenderer.invoke('deck:create-outline', payload || {}),
+    confirmOutline: (id, outline, illustration) => ipcRenderer.invoke('deck:confirm-outline', { id, outline, illustration }),
+    optimizeQuery: (query, templateId, illustration) => ipcRenderer.invoke('deck:optimize-query', { query, templateId, illustration }),
+    suggestThemes: (payload) => ipcRenderer.invoke('deck:suggest-themes', payload || {}),
+    listJobs: (params) => ipcRenderer.invoke('deck:list-jobs', params && typeof params === 'object' ? params : { limit: params }),
+    getJob: (id) => ipcRenderer.invoke('deck:get-job', { id }),
+    cancelJob: (id) => ipcRenderer.invoke('deck:cancel-job', { id }),
+    openOutput: (id, reveal, version) => ipcRenderer.invoke('deck:open-output', { id, reveal: !!reveal, version: version || '' }),
+    openInDoubao: (id) => ipcRenderer.invoke('deck:open-in-doubao', { id }),
+    regeneratePages: (payload) => ipcRenderer.invoke('deck:regenerate-pages', payload || {}),
+    listSnippets: () => ipcRenderer.invoke('deck:list-snippets'),
+    seedSnippets: (entries) => ipcRenderer.invoke('deck:seed-snippets', { entries: entries || [] }),
+    saveSnippet: (payload) => ipcRenderer.invoke('deck:save-snippet', payload || {}),
+    updateTemplate: (payload) => ipcRenderer.invoke('deck:update-template', payload || {}),
+    adaptQuery: (query, templateId) => ipcRenderer.invoke('deck:adapt-query', { query, templateId }),
+    deleteSnippet: (id) => ipcRenderer.invoke('deck:delete-snippet', { id }),
+    getBrand: () => ipcRenderer.invoke('deck:get-brand'),
+    saveBrand: (payload) => ipcRenderer.invoke('deck:save-brand', payload || {}),
+    templatePreview: (id, index) => ipcRenderer.invoke('deck:template-preview', { id, index: index || 0 }),
+    openTemplateDir: (id) => ipcRenderer.invoke('deck:open-template-dir', { id }),
+    onJobProgress: (cb) => {
+      const f = (_e, p) => cb(p);
+      ipcRenderer.on('deck:job-progress', f);
+      return () => ipcRenderer.removeListener('deck:job-progress', f);
     }
   },
   doclib: {
@@ -903,6 +1008,43 @@ contextBridge.exposeInMainWorld('electronAPI', {
     removeNoteFromFolder: (payload) => ipcRenderer.invoke('notebook:folder-remove-note', payload),
     renameFolder: (payload) => ipcRenderer.invoke('notebook:folder-rename', payload),
     deleteFolder: (id) => ipcRenderer.invoke('notebook:folder-delete', { folderId: id })
+  },
+  // 多媒体视频（项目数据；生成任务在后续版本接入）
+  video: {
+    status: () => ipcRenderer.invoke('video:status'),
+    listProjects: (params) => ipcRenderer.invoke('video:list-projects', params || {}),
+    getProject: (id) => ipcRenderer.invoke('video:get-project', { id }),
+    createProject: (title) => ipcRenderer.invoke('video:create-project', { title }),
+    updateProject: (id, patch) => ipcRenderer.invoke('video:update-project', { id, patch: patch || {} }),
+    deleteProject: (id) => ipcRenderer.invoke('video:delete-project', { id }),
+    pickCode: (mode) => ipcRenderer.invoke('video:pick-code', { mode: mode || 'dir' }),
+    scanCode: (paths) => ipcRenderer.invoke('video:scan-code', { paths: paths || [] }),
+    pickMaterials: (id) => ipcRenderer.invoke('video:pick-materials', { id }),
+    pickRevisionDocs: () => ipcRenderer.invoke('video:pick-revision-docs'),
+    addMaterialPaths: (id, paths) => ipcRenderer.invoke('video:add-material-paths', { id, paths: paths || [] }),
+    parseMaterials: (id) => ipcRenderer.invoke('video:parse-materials', { id }),
+    generateConcepts: (id) => ipcRenderer.invoke('video:generate-concepts', { id }),
+    generateRequirement: (id, payload) => ipcRenderer.invoke('video:generate-requirement', Object.assign({ id }, payload || {})),
+    generateSample: (id, conceptId) => ipcRenderer.invoke('video:generate-sample', { id, conceptId }),
+    confirmSample: (id) => ipcRenderer.invoke('video:confirm-sample', { id }),
+    generateStoryboard: (id) => ipcRenderer.invoke('video:generate-storyboard', { id }),
+    regenerateScene: (id, sceneId, note) => ipcRenderer.invoke('video:regenerate-scene', { id, sceneId, note }),
+    confirmStoryboard: (id) => ipcRenderer.invoke('video:confirm-storyboard', { id }),
+    startProduction: (id) => ipcRenderer.invoke('video:start-production', { id }),
+    stopTracking: (id) => ipcRenderer.invoke('video:stop-tracking', { id }),
+    resumeTracking: (id) => ipcRenderer.invoke('video:resume-tracking', { id }),
+    retryCreate: (id, confirm) => ipcRenderer.invoke('video:retry-create', { id, confirm: confirm === true }),
+    replyRemote: (id, text) => ipcRenderer.invoke('video:reply-remote', { id, text }),
+    downloadOutput: (id, url) => ipcRenderer.invoke('video:download-output', { id, url: url || '' }),
+    exportOutput: (id, version) => ipcRenderer.invoke('video:export-output', { id, version }),
+    openOutput: (id, reveal) => ipcRenderer.invoke('video:open-output', { id, reveal: !!reveal }),
+    runQa: (id) => ipcRenderer.invoke('video:run-qa', { id }),
+    newVersion: (id, note) => ipcRenderer.invoke('video:new-version', { id, note: note == null ? '' : String(note) }),
+    onJobProgress: (cb) => {
+      const f = (_e, p) => cb(p);
+      ipcRenderer.on('video:job-progress', f);
+      return () => ipcRenderer.removeListener('video:job-progress', f);
+    }
   },
   gateway: {
     info: () => ipcRenderer.invoke('gateway:info')

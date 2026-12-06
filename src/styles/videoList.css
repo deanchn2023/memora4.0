@@ -1,0 +1,442 @@
+/* ============ 视频项目列表 ============ */
+
+.vl-page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-bottom: 12px;
+  animation: vlPageIn 0.22s var(--vv-ease) both;
+}
+
+@keyframes vlPageIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 列表工具栏（搜索 + 计数，标题由顶栏承担） ---------- */
+.vl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 2px 0 16px;
+}
+
+.vl-stats {
+  display: flex;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.vl-stat {
+  min-width: 86px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--vv-card);
+  border: 0.5px solid var(--vv-line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-sizing: border-box;
+}
+
+.vl-stat strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--vv-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.vl-stat span {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--vv-muted);
+}
+
+/* ---------- 搜索 ---------- */
+.vl-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 260px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 11px;
+  box-sizing: border-box;
+  border: 0.5px solid var(--vv-line-strong);
+  border-radius: 9px;
+  background: var(--vv-card);
+  color: var(--vv-faint);
+  cursor: text;
+  transition: border-color 0.16s var(--vv-ease), box-shadow 0.16s var(--vv-ease);
+}
+
+.vl-search:focus-within {
+  border-color: var(--vv-accent);
+  box-shadow: 0 0 0 3px rgba(79, 142, 247, 0.14);
+}
+
+.vl-search svg {
+  flex-shrink: 0;
+}
+
+.vl-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--vv-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.vl-search input::placeholder {
+  color: var(--vv-faint);
+}
+
+/* ---------- 卡片 ---------- */
+.vl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(258px, 1fr));
+  gap: 14px;
+}
+
+.vl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 15px 12px;
+  box-sizing: border-box;
+  background: var(--vv-card);
+  border: 0.5px solid var(--vv-line);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  color: var(--vv-text);
+  cursor: pointer;
+  user-select: text;
+  transition:
+    transform 0.18s var(--vv-ease),
+    box-shadow 0.18s var(--vv-ease),
+    border-color 0.18s var(--vv-ease);
+}
+
+.vl-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--vv-line-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.vl-card:focus-visible {
+  outline: 2px solid var(--vv-accent);
+  outline-offset: 2px;
+}
+
+.vl-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vl-card-title {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--vv-text);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 状态徽章 ---------- */
+.vl-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.vl-badge.muted {
+  background: rgba(120, 120, 128, 0.14);
+  color: #55555c;
+}
+
+.vl-badge.blue {
+  background: rgba(0, 113, 227, 0.12);
+  color: #0066cc;
+}
+
+.vl-badge.amber {
+  background: rgba(255, 149, 0, 0.16);
+  color: #a35200;
+}
+
+.vl-badge.green {
+  background: rgba(52, 199, 89, 0.16);
+  color: #1a7f37;
+}
+
+.vl-badge.red {
+  background: rgba(255, 59, 48, 0.12);
+  color: #c4121a;
+}
+
+/* ---------- 字段 ---------- */
+.vl-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px 12px;
+}
+
+.vl-meta-item {
+  min-width: 0;
+}
+
+.vl-meta-label {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--vv-faint);
+}
+
+.vl-meta-value {
+  display: block;
+  margin-top: 1px;
+  font-size: 11.5px;
+  color: var(--vv-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 卡片底部 ---------- */
+.vl-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 0.5px solid var(--vv-line);
+}
+
+.vl-time {
+  margin-right: auto;
+  font-size: 10.5px;
+  color: var(--vv-faint);
+  white-space: nowrap;
+}
+
+.vl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(52, 199, 89, 0.14);
+  color: #1a7f37;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.vl-chip::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.vl-del {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--vv-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.16s var(--vv-ease), color 0.16s var(--vv-ease);
+}
+
+.vl-del:hover {
+  background: var(--danger-light, rgba(255, 59, 48, 0.08));
+  color: var(--vv-danger);
+}
+
+.vl-del:focus-visible {
+  outline: 2px solid var(--vv-danger);
+  outline-offset: 1px;
+}
+
+/* ---------- 空态 ---------- */
+.vl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 64px 24px;
+  text-align: center;
+  border: 1px dashed var(--vv-line-strong);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.4);
+}
+
+.vl-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border: 0.5px solid var(--vv-line);
+  border-radius: 16px;
+  background: var(--vv-card);
+  color: var(--vv-accent);
+}
+
+.vl-empty h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--vv-text);
+}
+
+.vl-empty p {
+  margin: 0;
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--vv-muted);
+}
+
+.vl-empty .vv-btn {
+  margin-top: 6px;
+}
+
+/* ---------- 分页 ---------- */
+.vl-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.vl-page-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 0.5px solid var(--vv-line);
+  border-radius: 8px;
+  background: var(--vv-card);
+  color: var(--vv-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s var(--vv-ease), border-color 0.16s var(--vv-ease);
+}
+
+.vl-page-btn:hover:not([disabled]) {
+  color: var(--vv-text);
+  border-color: var(--vv-line-strong);
+}
+
+.vl-page-btn[disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.vl-page-btn:focus-visible {
+  outline: 2px solid var(--vv-accent);
+  outline-offset: 2px;
+}
+
+.vl-page-info {
+  font-size: 11.5px;
+  color: var(--vv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"] .vl-card:hover {
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .vl-badge.muted {
+  background: rgba(255, 255, 255, 0.12);
+  color: #c7c7cc;
+}
+
+[data-theme="dark"] .vl-badge.blue {
+  background: rgba(10, 132, 255, 0.2);
+  color: #7cbaff;
+}
+
+[data-theme="dark"] .vl-badge.amber {
+  background: rgba(255, 159, 10, 0.2);
+  color: #ffb340;
+}
+
+[data-theme="dark"] .vl-badge.green {
+  background: rgba(48, 209, 88, 0.18);
+  color: #5ee08a;
+}
+
+[data-theme="dark"] .vl-badge.red {
+  background: rgba(255, 69, 58, 0.2);
+  color: #ff8a80;
+}
+
+[data-theme="dark"] .vl-chip {
+  background: rgba(48, 209, 88, 0.18);
+  color: #5ee08a;
+}
+
+[data-theme="dark"] .vl-empty {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+[data-theme="dark"] .vl-search:focus-within {
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.22);
+}
+
+@media (max-width: 720px) {
+  .vl-head {
+    align-items: flex-start;
+  }
+
+  .vl-stats {
+    width: 100%;
+  }
+
+  .vl-stat {
+    flex: 1;
+  }
+
+  .vl-search {
+    width: 100%;
+  }
+}

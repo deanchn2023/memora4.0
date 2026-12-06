@@ -1,0 +1,360 @@
+:root {
+  --ink: #1f2430;
+  --ink-2: #5b6475;
+  --line: rgba(31, 36, 48, 0.08);
+  --glass: rgba(255, 255, 255, 0.9);
+  --gold: #e8c87a;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+}
+
+#pets {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* ───────── 角色本体 ───────── */
+
+.pet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pet.boss { width: 174px; }
+
+.pet.dragging { cursor: grabbing; }
+
+.avatar-wrap {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transition: transform 0.16s ease;
+}
+
+.pet.boss .avatar-wrap { width: 174px; height: 174px; }
+
+.pet:not(.dragging):hover .avatar-wrap { transform: translateY(-3px); }
+
+.avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+  filter: drop-shadow(0 10px 22px rgba(20, 28, 45, 0.24));
+  animation: float 4.2s ease-in-out infinite;
+  -webkit-user-drag: none;
+}
+
+.pet.dragging .avatar { animation-play-state: paused; }
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+.fallback {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 30px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 12px 28px rgba(20, 28, 45, 0.18);
+  font-size: 50px;
+}
+
+.fallback.show { display: flex; }
+
+.dot {
+  position: absolute;
+  right: 16px;
+  bottom: 18px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #e0a23c;
+  box-shadow: 0 0 0 4px rgba(224, 162, 60, 0.22);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.dot.done { background: #4fb3a5; box-shadow: 0 0 0 4px rgba(79, 179, 165, 0.22); animation: none; }
+.dot.failed { background: #d05b5b; box-shadow: 0 0 0 4px rgba(208, 91, 91, 0.22); animation: none; }
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.18); }
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 6px 16px rgba(20, 28, 45, 0.14);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 11.5px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.tag::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--role-color, var(--gold));
+  flex: none;
+}
+
+.p-count { color: var(--ink-2); font-weight: 500; font-size: 10.5px; }
+
+/* ───────── 气泡（全层共用一个，锚定当前角色） ───────── */
+
+.bubble {
+  position: absolute;
+  z-index: 30;
+  width: 360px;
+  max-height: 520px;
+  display: flex;
+  flex-direction: column;
+  padding: 13px 14px 12px;
+  border-radius: 20px;
+  background: var(--glass);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 22px 60px rgba(16, 22, 36, 0.26);
+  backdrop-filter: blur(24px) saturate(1.2);
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  pointer-events: auto;
+  animation: rise 0.16s ease-out;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.b-emoji { font-size: 24px; }
+
+.b-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.b-title strong { font-size: 13.5px; }
+.b-title em {
+  margin-top: 1px;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.b-close {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(31, 36, 48, 0.06);
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.b-close:hover { background: rgba(31, 36, 48, 0.12); }
+
+.b-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.b-body::-webkit-scrollbar { width: 4px; }
+.b-body::-webkit-scrollbar-thumb { background: rgba(31, 36, 48, 0.16); border-radius: 2px; }
+
+.b-foot {
+  flex: none;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+.persona { margin: 0 0 9px; color: var(--ink-2); font-size: 11.5px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+
+.chips button {
+  border: 1px solid rgba(31, 36, 48, 0.1);
+  background: rgba(31, 36, 48, 0.04);
+  color: var(--ink);
+  font-size: 10.5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.chips button:hover { background: rgba(31, 36, 48, 0.09); }
+
+#bInput {
+  width: 100%;
+  resize: none;
+  border: 1px solid rgba(31, 36, 48, 0.12);
+  border-radius: 12px;
+  padding: 9px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-family: inherit;
+  outline: none;
+  background: #fff;
+  color: var(--ink);
+}
+
+#bInput:focus { border-color: rgba(232, 200, 122, 0.9); box-shadow: 0 0 0 3px rgba(232, 200, 122, 0.18); }
+
+.confirm {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(232, 200, 122, 0.16);
+  border: 1px solid rgba(232, 200, 122, 0.42);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #6f5a1f;
+}
+
+.hint { margin: 8px 0 0; font-size: 10.5px; color: var(--ink-2); }
+.hint.warn { color: #b06b2a; }
+
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 9px; }
+
+.btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn.primary { background: #1f2430; color: #fff; }
+.btn.primary:hover { background: #333a4a; }
+.btn.primary:disabled { opacity: 0.55; cursor: default; }
+.btn.ghost { background: transparent; border: 1px solid rgba(31, 36, 48, 0.14); color: var(--ink-2); }
+.btn.ghost:hover { background: rgba(31, 36, 48, 0.05); }
+
+/* ───────── 助理气泡 ───────── */
+
+.sec { margin-bottom: 10px; }
+.sec b { display: block; font-size: 11px; margin-bottom: 3px; }
+.sec p { margin: 0; font-size: 11px; color: var(--ink-2); line-height: 1.5; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+
+.tags span {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(232, 200, 122, 0.2);
+  border: 1px solid rgba(232, 200, 122, 0.4);
+  color: #7a6220;
+}
+
+.mini-list { list-style: none; margin: 0; padding: 0; }
+
+.mini-list li {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.mini-list li:hover { color: #8a6d24; }
+
+.mini-list .st { width: 5px; height: 5px; border-radius: 50%; background: #b6bcc8; flex: none; }
+.mini-list .st.done { background: #4fb3a5; }
+.mini-list .st.running { background: #e0a23c; }
+.mini-list .st.failed { background: #d05b5b; }
+.mini-list .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.action-row { display: flex; gap: 6px; margin: 10px 0; }
+.action-row .btn { flex: 1; padding: 0 6px; font-size: 10.5px; }
+
+.summon-form { display: flex; gap: 6px; }
+
+.summon-form input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid rgba(31, 36, 48, 0.12);
+  border-radius: 999px;
+  padding: 0 11px;
+  font-size: 11px;
+  outline: none;
+  background: #fff;
+}
+
+.summon-form input:focus { border-color: rgba(232, 200, 122, 0.9); }
+
+.summon-form button {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #1f2430;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hidden { display: none !important; }

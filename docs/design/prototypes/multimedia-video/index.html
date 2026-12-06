@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>忆境 Memora · 多媒体 UI 稿</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark">M</span>
+        <span class="brand-name">Memora</span>
+        <span class="brand-sub">Vault</span>
+      </div>
+      <nav class="app-tabs">
+        <button class="app-tab">日历</button>
+        <button class="app-tab">记事本</button>
+        <button class="app-tab">知识</button>
+        <button class="app-tab">资产</button>
+        <button class="app-tab">洞察</button>
+        <button class="app-tab active">多媒体</button>
+        <button class="app-tab">研发库</button>
+      </nav>
+      <div class="header-spacer"></div>
+      <div class="header-search"><span>⌕</span><span>搜索</span></div>
+      <button class="icon-btn" title="通知">◉</button>
+      <div class="avatar">YB</div>
+    </header>
+
+    <div class="module-head">
+      <div class="module-title">
+        <span class="module-orb">▶</span>
+        <span>多媒体</span>
+        <span class="ui-pill">UI 稿</span>
+      </div>
+      <div class="seg" id="mediaSeg">
+        <button class="seg-btn active" data-media="deck">Deck</button>
+        <button class="seg-btn" data-media="video">视频</button>
+      </div>
+      <div class="module-spacer"></div>
+      <div class="module-actions" id="moduleActions"></div>
+    </div>
+
+    <main class="main-view" id="mainView"></main>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -13,6 +13,9 @@ const MAX_ANSWERS = 100;
 const MAX_QUESTION_TEXT = 1000;
 const MAX_ANSWER_TEXT = 4000;
 const MAX_SOURCES = 5;
+const MAX_DIGEST_ITEMS = 60;
+const MAX_TRANSLATIONS = 2000;
+const MAX_TRANSLATION_TEXT = 4000;
 const SPEAKER_COLORS = ['#007aff', '#34c759', '#ff9500', '#af52de', '#ff3b30', '#5ac8fa'];
 
 function toInt(v, fallback) {
@@ -180,6 +183,46 @@ function cleanAnswers(list) {
     .slice(-MAX_ANSWERS);
 }
 
+/** 会议结束后的「问题清单 + 统一答复」：合并重复问题后的整理结果 */
+function cleanDigest(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return null;
+  const items = raw.items.map((it) => {
+    if (!it) return null;
+    const question = toText(it.question).trim().slice(0, MAX_QUESTION_TEXT);
+    if (!question) return null;
+    return {
+      question,
+      answer: toText(it.answer).trim().slice(0, MAX_ANSWER_TEXT)
+    };
+  }).filter(Boolean).slice(0, MAX_DIGEST_ITEMS);
+  if (!items.length) return null;
+  const ts = raw.generatedAt && !isNaN(Date.parse(raw.generatedAt))
+    ? new Date(raw.generatedAt).toISOString()
+    : new Date().toISOString();
+  return { generatedAt: ts, items };
+}
+
+/**
+ * 单句译文：{ utteranceId: 中文译文 }。
+ * 传入 utterances 时仅保留仍存在的句子，防止旁车无限增长。
+ */
+function cleanTranslations(raw, utterances) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const valid = new Set((Array.isArray(utterances) ? utterances : []).map(u => String(u.id)));
+  const out = {};
+  let count = 0;
+  Object.keys(src).forEach((key) => {
+    if (count >= MAX_TRANSLATIONS) return;
+    const id = String(key);
+    if (valid.size && !valid.has(id)) return;
+    const text = toText(src[key]).trim().slice(0, MAX_TRANSLATION_TEXT);
+    if (!text) return;
+    out[id] = text;
+    count += 1;
+  });
+  return out;
+}
+
 /**
  * 归一化为 v2。
  * opts: { content, durationMs, language, isNew }
@@ -226,7 +269,9 @@ function normalize(raw, opts) {
     speakers,
     utterances,
     chapters: cleanChapters(src.chapters),
-    answers: cleanAnswers(src.answers)
+    answers: cleanAnswers(src.answers),
+    translations: cleanTranslations(src.translations, utterances),
+    qaDigest: cleanDigest(src.qaDigest)
   };
 }
 
@@ -238,12 +283,15 @@ module.exports = {
   MAX_UTTERANCES,
   MAX_CHAPTERS,
   MAX_ANSWERS,
+  MAX_DIGEST_ITEMS,
   SPEAKER_COLORS,
   cleanAnswers,
+  cleanDigest,
   splitSentences,
   estimateUtterances,
   cleanSpeakers,
   cleanUtterances,
   cleanChapters,
+  cleanTranslations,
   normalize
 };

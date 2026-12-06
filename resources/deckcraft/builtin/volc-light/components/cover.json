@@ -1,0 +1,40 @@
+{
+  "archetype": "cover",
+  "render_mode": "direct_clone",
+  "source_slide_index": 1,
+  "when_to_use": "开场标题页",
+  "slots": [
+    {
+      "id": "文本框_5",
+      "type": "text",
+      "text": "方正兰亭黑Pro-100号字",
+      "rect": [
+        137.5,
+        288.3,
+        1148.6,
+        129.8
+      ],
+      "maxChars": 116,
+      "maxLines": 5
+    },
+    {
+      "id": "方正兰亭黑Pro-50号字",
+      "type": "text",
+      "text": "方正兰亭黑Pro-50号字",
+      "rect": [
+        141.3,
+        455.3,
+        549.8,
+        68.8
+      ],
+      "maxChars": 55,
+      "maxLines": 2
+    }
+  ],
+  "capacity_limits": {
+    "maxColumns": 4,
+    "maxRows": 5,
+    "maxCharsPerCell": 20,
+    "notes": "按占位符宽高保守估算，超出则拆页"
+  }
+}

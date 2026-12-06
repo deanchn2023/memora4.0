@@ -146,6 +146,17 @@ function register(deps) {
       return { success: false, error: e.message };
     }
   });
+
+  // 单句翻译：双击非中文句子时调用（不依赖 noteId，直接翻译文本）
+  ipcMain.handle('audio:translate-one', async (event, payload) => {
+    try {
+      if (!ctx.canMakeAICall()) return { success: false, error: '每日调用次数已达上限' };
+      return await ai.translateText(ctx, payload?.text, payload?.targetLang || '中文');
+    } catch (e) {
+      console.error('[AudioStudio] translate-one failed:', e);
+      return { success: false, error: e.message };
+    }
+  });
 }
 
 module.exports = { register };

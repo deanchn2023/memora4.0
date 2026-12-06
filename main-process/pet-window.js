@@ -212,7 +212,9 @@ class PetManager {
     });
     this.win.loadFile(path.join(__dirname, '..', 'pet', 'pet.html'));
     this.win.once('ready-to-show', () => {
-      this.win.show();
+      // 桌宠团模式下 mode.init() 会先调用 hide()，但此时窗口尚未 ready-to-show，
+      // isVisible() 为 false 导致 hide 不生效；这里必须尊重会话级隐藏标记，避免单宠被重新拉起。
+      if (!this._sessionHidden) this.win.show();
       this._emitVisibility();
     });
     this.win.on('closed', () => {

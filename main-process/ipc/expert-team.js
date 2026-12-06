@@ -4,6 +4,7 @@
  * 桌宠团 IPC 收敛层（expert-team:*）
  *
  * 只做参数校验与转发；业务全部在 main-process/expert-team/*。
+ * 桌宠层（单窗口）通过 layer-* 通道读写 roster / 位置 / 穿透 / 焦点。
  */
 
 const { ipcMain } = require('electron');
@@ -13,6 +14,7 @@ function registerExpertTeamIPC(manager) {
 
   const defs = [
     { channel: 'expert-team:get-state', kind: 'handle', fn: () => manager.getState() },
+    { channel: 'expert-team:layer-state', kind: 'handle', fn: () => manager.layerState() },
     { channel: 'expert-team:refresh-plan', kind: 'handle', fn: () => manager.refreshPlan() },
     {
       channel: 'expert-team:set-mode', kind: 'handle',
@@ -53,8 +55,28 @@ function registerExpertTeamIPC(manager) {
     },
     { channel: 'expert-team:open-main', kind: 'handle', fn: () => manager.openMain() },
     { channel: 'expert-team:reset-layout', kind: 'handle', fn: () => manager.resetLayout() },
-    { channel: 'expert-team:set-interactive', kind: 'on', fn: (_e, on) => manager.setInteractive(!!on) },
-    { channel: 'expert-team:set-typing', kind: 'on', fn: (_e, on) => manager.setTyping(!!on) },
+    {
+      channel: 'expert-team:cards-toggle', kind: 'handle',
+      fn: (_e, payload) => manager.toggleCards(payload && payload.show),
+    },
+
+    // ── 单窗口桌宠层 ──
+    {
+      channel: 'expert-team:layer-save-position', kind: 'handle',
+      fn: (_e, payload) => manager.savePetPosition(
+        payload && payload.roleId,
+        payload && payload.x,
+        payload && payload.y,
+      ),
+    },
+    {
+      channel: 'expert-team:layer-interactive', kind: 'on',
+      fn: (_e, on) => manager.setInteractive(!!on),
+    },
+    {
+      channel: 'expert-team:layer-typing', kind: 'on',
+      fn: (_e, on) => manager.setTyping(!!on),
+    },
   ];
 
   for (const d of defs) {
